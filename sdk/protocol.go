@@ -158,6 +158,13 @@ func SlashErr(err error) error { return core.SlashErr(err) }
 // SlashErrText 同 SlashErr，作用于字符串。
 func SlashErrText(s string) string { return core.SlashErrText(s) }
 
+// MissingPathParamHint 检测工具调用是否缺少必需参数 "path"（如模型写成
+// file_path），命中时返回面向模型的自纠提示（委托 core.MissingPathParamHint，
+// 与沙箱共用同一份文案；不做别名兼容）。
+func MissingPathParamHint(toolName, argsJSON string) string {
+	return core.MissingPathParamHint(toolName, argsJSON)
+}
+
 // CanonicalPath 返回规范化后的绝对路径（正斜杆）。
 func CanonicalPath(p string) (string, error) { return core.CanonicalPath(p) }
 

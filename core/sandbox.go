@@ -77,6 +77,11 @@ func sandboxCheck(policy SandboxPolicy, toolName, argsJSON string) error {
 				// 判断「是我路径写错了」还是「该申请升级」。只说「被拒」等于逼它猜——
 				// 现场就是猜错后改走 shell、用相对路径写进了工作区里的同名相对目录。
 				if path == "" {
+					// 缺路径多半是模型把必需字段 "path" 写成了别的名字（file_path 等）：
+					// 直接告诉它正确字段名，且不附 escalation 提示（升级解决不了参数名错误）。
+					if hint := MissingPathParamHint(toolName, argsJSON); hint != "" {
+						return &toolArgError{msg: hint}
+					}
 					return fmt.Errorf("cannot determine the write target of %s; it is refused under workspace-write", toolName)
 				}
 				return fmt.Errorf("write to %q is outside the workspace root %q", path, WorkspaceRoot)
@@ -86,6 +91,14 @@ func sandboxCheck(policy SandboxPolicy, toolName, argsJSON string) error {
 	}
 	return nil
 }
+
+// toolArgError 表示拒绝原因是工具参数本身有问题（如必需的目标路径字段缺失或
+// 字段名写错），与沙箱策略无关：sandboxPolicy 对这类错误直接回传、不附沙箱拒绝
+// 标记与 escalation 提示——模型若照升级提示重试，只是在错误的方向上多绕一轮
+// （参数名不变，full-access 下工具插件同样认不出 file_path）。
+type toolArgError struct{ msg string }
+
+func (e *toolArgError) Error() string { return e.msg }
 
 // writeCallInfo 提取工具调用的目标路径与写操作判定。
 // 仅对已知写语义的工具生效：str_replace_editor 的 command != view 视为写。
@@ -193,6 +206,11 @@ func sandboxPolicy(get func() SandboxPolicy) WaterfallListener {
 			mode = inv.EscalatedMode // 本调用已升级获批：以更宽档复审
 		}
 		if err := sandboxCheck(mode, inv.ToolName, inv.ArgumentsJSON); err != nil {
+			// 参数错误（路径字段缺失/写错名）与沙箱策略无关：直接回传自纠提示，
+			// 不附拒绝标记与升级提示（升级解决不了参数名错误，只会误导模型绕路）。
+			if argErr, ok := err.(*toolArgError); ok {
+				return argErr
+			}
 			// 具体原因（写到哪个路径、工作区根在哪）不能丢：它决定了模型下一步是改路径
 			// 还是申请升级。此前这里只输出通用标记，等于把已经算出来的信息扔掉。
 			return fmt.Errorf("%s %s\n%s",

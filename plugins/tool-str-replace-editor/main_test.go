@@ -320,3 +320,29 @@ func TestVirtualRootMappedToWorkspaceRoot(t *testing.T) {
 		t.Fatalf("view output missing file content, got %q", out)
 	}
 }
+
+// TestMissingPathParamHint 回归模型把必需参数 path 写成 file_path 的现场：插件须
+// 直接回「把字段改回 path」的自纠提示（不做别名兼容，也不静默把空路径落到工作区根）。
+func TestMissingPathParamHint(t *testing.T) {
+	newTestWS(t)
+
+	_, err := exec(t, map[string]interface{}{
+		"command":   "create",
+		"file_path": "/workspace/demo/sorts.go",
+		"file_text": "package main",
+	})
+	if err == nil {
+		t.Fatal("缺 path 的 create 应报错")
+	}
+	msg := err.Error()
+	for _, want := range []string{`"path"`, `"file_path"`, "parameter-name error"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("提示应含 %q: %s", want, msg)
+		}
+	}
+
+	// 完全缺 path（view）也给出明确缺参提示，而不是把工作区根目录当文件列出来
+	if _, err := exec(t, map[string]interface{}{"command": "view"}); err == nil || !strings.Contains(err.Error(), `"path"`) {
+		t.Fatalf("缺 path 的 view 应报缺参提示: %v", err)
+	}
+}

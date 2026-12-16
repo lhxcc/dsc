@@ -830,7 +830,7 @@ func (m *Manager) HotReload(name string, newBinaryPath string) error {
 	case "agent":
 		return m.hotReloadAgent(name, newBinaryPath, execDir, handshake, coreLogger)
 	case "llm":
-		return m.hotReloadLLM(name, newBinaryPath, execDir, handshake, coreLogger)
+		return m.hotReloadLLM(name, newBinaryPath, execDir, handshake, coreLogger, nil)
 	case "tool":
 		return m.hotReloadTool(name, newBinaryPath, execDir, handshake, coreLogger, broker, refs)
 	case "policy":
@@ -1096,10 +1096,20 @@ func (m *Manager) hotReloadAgent(name, newBinaryPath string, execDir string, han
 
 // hotReloadLLM 內部重載 LLM。准备阶段（拉起/握手/验证）不持 mu，
 // 仅最终交换临界区短持 mu；交换时重校验插件在准备期间未被卸载。
-func (m *Manager) hotReloadLLM(name, newBinaryPath string, execDir string, handshake plugin.HandshakeConfig, coreLogger hclog.Logger) error {
+// mutateEnv 非 nil 时在复现的条目 env 副本上做覆盖（如运行时切换思考强度），
+// 成功后随新进程一并提交回 loadedEntries，使后续重载沿用新 env。
+func (m *Manager) hotReloadLLM(name, newBinaryPath string, execDir string, handshake plugin.HandshakeConfig, coreLogger hclog.Logger, mutateEnv func(map[string]string)) error {
 	// ---- 准备阶段（不持 m.mu）：拉起并验证新进程 ----
 	// 与首次加载同一入口，env 复现 config.yaml 注入的 DSC_<P>_API_KEY/BASE_URL/MODEL。
 	entry := m.reloadEntry(name, "llm")
+	if mutateEnv != nil {
+		env := make(map[string]string, len(entry.Env)+1)
+		for k, v := range entry.Env {
+			env[k] = v
+		}
+		mutateEnv(env)
+		entry.Env = env
+	}
 	clientCfg := m.newPluginClientConfig(
 		entry, newBinaryPath, execDir, handshake,
 		map[string]plugin.Plugin{"llm": &LLMGRPCPlugin{}}, coreLogger,
@@ -1143,6 +1153,7 @@ func (m *Manager) hotReloadLLM(name, newBinaryPath string, execDir string, hands
 	m.clients[name] = newClient
 	m.llms[name] = newImpl
 	m.typeMap[name] = "llm"
+	m.loadedEntries[name] = entry // 提交本次生效的 env（含 mutateEnv 覆盖），后续重载沿用
 	if oldClient != nil {
 		oldClient.Kill()
 	}
