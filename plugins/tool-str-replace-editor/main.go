@@ -329,12 +329,18 @@ func strReplaceEditorHandler(ctx context.Context, argsJSON json.RawMessage) (str
 	if err != nil {
 		return "", err
 	}
-	// diff 标签用相对 workspace 的路径（对齐 REX 的 a/path b/path），
-	// ToSlash 统一为正斜杆，避免 Windows 绝对路径标签含反斜杆；
-	// 工作区外路径（模型显式盘符路径）保留全路径标签
-	relPath := filepath.ToSlash(reqPath)
-	if prefix := filepath.ToSlash(dsc.PClean(workspaceRoot)) + "/"; strings.HasPrefix(relPath, prefix) {
-		relPath = relPath[len(prefix):]
+	// diff 标签用相对 workspace 的路径（对齐 REX 的 a/path b/path）。reqPath 已经过
+	// safePath 的符号链接解析（macOS 上 /var → /private/var），工作区根必须同样解析
+	// 后再比，否则前缀永远不匹配、标签退化成 a//private/... 这类绝对路径；工作区外
+	// 路径（模型显式盘符路径）保留全路径标签。
+	// safePath 返回的路径经 dsc.P* / CanonicalPath 归一为正斜杆，这里不再二次转换。
+	relPath := reqPath
+	realRoot := workspaceRoot
+	if r, canonErr := dsc.CanonicalPath(workspaceRoot); canonErr == nil {
+		realRoot = r
+	}
+	if rel, relErr := dsc.PRel(realRoot, reqPath); relErr == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		relPath = rel
 	}
 
 	switch args.Command {
