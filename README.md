@@ -299,6 +299,7 @@ TUI 輸入框按 `@` 會彈出當前工作區的文件候選篩選列表（對�
 ## 目錄結構
 
 - `core/` — 宿主核心（插件管理、工具流水線、sandbox、subagent、workflow 工具等）
+- `boot/` — 啟動期共享裝配（LLM env 分組讀取、上下文窗口/輸出預算探測、配置加載、工作區根解析、插件發現與合併配置注入），主程序與桌面宿主共用同一份口徑
 - `plugin/` — 定製版 go-plugin 庫（module path 仍 `github.com/hashicorp/go-plugin`，含宿主掛載聚合服務必需的 `GRPCClient.Broker()` 擴展）
 - `plugins/` — 各插件實現（`llm-*` / `tool-*` / `agent-*` / `policy-*` / `dsc-*`）
 - `sdk/` — `dsc-sdk`：聲明式插件構建器（獨立 module，插件作者只需導入 SDK）
@@ -309,6 +310,7 @@ TUI 輸入框按 `@` 會彈出當前工作區的文件候選篩選列表（對�
 - `session/` — 事件溯源會話（按項目路徑命名存儲，跨項目隔離）
 - `proto/` — gRPC 定義與生成代碼
 - `tui/` — 終端界面（Bubble Tea）
+- `desktop/` — 基於 mygo 的桌面版宿主（獨立 module：流式輸出、Markdown/KaTeX 渲染、插件管理面板，啟動裝配複用 `boot/`）
 - `libs/` — vendored 本地依賴 fork（`go-lua`、`jig-lisp` 精確有理數解釋器、`sh`（mvdan.cc/sh/v3 shell 解釋器）、`robotgo` / `screenshot`（僅為 macOS 15 SDK 截圖 API 移除打最小補丁，改用 ScreenCaptureKit）等），經各插件 `go.mod` 的 `replace` 指入
 
 ## TUI 斜杆命令

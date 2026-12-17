@@ -446,6 +446,9 @@ func (a *ReactLoopAgent) runLoop(ctx context.Context, input string, images []str
 	// 输入）；seenInjects 为上一请求派生时的注入计数快照（增量 = 运行中插话）。
 	firstRequest := true
 	seenInjects := 0
+	// 本轮是否已因未解析工具标记重试过：最多重试 1 次（成功就成功、失败就失败），
+	// 不设跨轮计数/配置变量。
+	markupRetried := false
 	for i := 0; maxIterations == 0 || i < maxIterations; i++ {
 		// 检查 ctx.Done()
 		select {
@@ -692,6 +695,31 @@ func (a *ReactLoopAgent) runLoop(ctx context.Context, input string, images []str
 			}
 		}
 
+		// 早停兜底（工具标记残留）：模型写出工具调用标记但服务端解析器未转成 tool_use
+		//（end_turn 且 toolCalls 为空，S68 形状）。先在写入会话前尝试「剥离 + 程序补全」
+		// 成合法 tool_use 直接执行（提高低量化模型调用成功率，避免异常早停）；补不齐的
+		// 残留留给下方「重试 1 次 / 报工具调用解析失败」路径。截断响应不在此列（参数可能
+		// 被切断，由下方截断续行让模型写完）。
+		markupResidual, markupKind, markupSnippet := trailingUnreadToolMarkup(content)
+		if markupResidual && !truncated && len(toolCalls) == 0 {
+			if clean, repaired, ok := repairUnreadToolMarkup(content); ok {
+				names := make([]string, len(repaired))
+				for i, tc := range repaired {
+					names[i] = tc.Name
+				}
+				a.logger.Warn("tool markup repaired and executed", "kind", markupKind,
+					"calls", strings.Join(names, ","), "turn", turnNo, "step", stepNo, "tail", markupSnippet)
+				content = clean
+				toolCalls = repaired
+				if emit != nil {
+					emit(&dsc.RunStreamResponse{
+						Output: fmt.Sprintf("\n[已自动补全未解析的工具调用: %s]\n", strings.Join(names, ", ")),
+						Status: "tool",
+					})
+				}
+			}
+		}
+
 		// 组装后的助手消息记入会话（surface；携带 usage 与工具调用，对齐 DSH assistant/message）
 		lastUsage := &proto.Usage{}
 		if a.lastUsage != nil {
@@ -721,6 +749,49 @@ func (a *ReactLoopAgent) runLoop(ctx context.Context, input string, images []str
 		// 单轮模式（-input 自动化）不自动续行；人类消息不消耗预算。
 		if len(toolCalls) == 0 {
 			a.logger.Info("no tool calls, checking continuation drivers", "turn", turnNo, "step", stepNo)
+			// 早停兜底（工具标记残留）：end_turn/stop 且无 tool_use，但回复文本尾部仍残留
+			// 未解析的 <tool_call>/<function= 标记（或未闭合反引号）。能剥离补全的已在写入
+			// 会话前转成 tool_use 执行；走到这里说明补不齐（如只剩半截标签/孤立反引号）。
+			// 绝不静默按 completed 收轮：重试至多 1 次让模型重发规范调用，仍失败则显式报
+			// 「工具调用解析失败」并以非 completed 的 reason 闭合回合。
+			failMarkup := func(kind, snippet string) (*dsc.AgentResult, error) {
+				errMsg := fmt.Sprintf("工具调用解析失败：模型回复以未解析的工具调用标记结尾（%s），已中止本轮而非按 completed 静默收轮", kind)
+				a.logger.Error("tool markup unparsed", "kind", kind, "retried", markupRetried,
+					"finish_reason", finishReason, "turn", turnNo, "step", stepNo, "tail", snippet)
+				if emit != nil {
+					// Error 字段必须带上：TUI 只按 Status/Error 显示错误提示
+					emit(&dsc.RunStreamResponse{Output: errMsg, Status: "error", Error: errMsg})
+				}
+				sess.Append(session.TurnEnd, &session.TurnData{Turn: turnNo, Reason: "tool-markup-unparsed"}, nil)
+				turnOpen = false
+				return &dsc.AgentResult{Output: content, Status: "error"}, nil
+			}
+			if markupResidual && !truncated {
+				if !markupRetried {
+					markupRetried = true
+					a.logger.Warn("tool markup unparsed, retrying once", "kind", markupKind,
+						"finish_reason", finishReason, "turn", turnNo, "step", stepNo, "tail", markupSnippet)
+					retryMsg := "上一条回复以未解析的工具调用标记结尾（" + markupKind + "），系统尝试剥离并补全该标记但未能补全，" +
+						"因此没有解析出任何工具调用，该调用实际上没有执行。若确实需要调用工具，请重新输出完整、规范的调用标记" +
+						"（<tool_call>…<function=工具名>…</function>…</tool_call>，参数用 <parameter=名>…</parameter>）；" +
+						"若不需要调用工具，请直接给出纯文本回答，不要在正文中残留任何工具调用标记。"
+					sess.Append(session.UserMessage, &session.UserMessageData{
+						Content: retryMsg,
+						Source:  "tool_markup_retry",
+					}, &session.SurfaceOp{Op: session.SurfaceAppend})
+					if emit != nil {
+						emit(&dsc.RunStreamResponse{
+							Output: "\n[未解析的工具调用标记无法自动补全，已请求模型重试（仅 1 次）]\n",
+							Status: "tool",
+						})
+					}
+					// 步闭合：续行驱动器开新步前收口当前步（防悬空 step/start）
+					sess.Append(session.StepEnd, &session.StepData{Turn: turnNo, Step: stepNo}, nil)
+					stepOpen = false
+					continue
+				}
+				return failMarkup(markupKind, markupSnippet)
+			}
 			if !a.singleTurn {
 				if g := session.FoldGoal(sess.Events()); goalRoundDriver(g, a.goalActivation, a.goalRounds) {
 					a.logger.Info("goal round", "round", a.goalRounds+1, "maxRounds", g.MaxGoalRounds, "turn", turnNo, "step", stepNo)
@@ -783,6 +854,12 @@ func (a *ReactLoopAgent) runLoop(ctx context.Context, input string, images []str
 					stepOpen = false
 					continue
 				}
+			}
+
+			// 截断发生在工具调用标记中途（截断续行预算耗尽，或单轮模式不续行）：尾部仍残留
+			// 未解析标记，说明模型是在写工具调用时被切断——同样不能按自然完成收轮。
+			if markupResidual {
+				return failMarkup(markupKind, markupSnippet)
 			}
 
 			// TODO 未完成追问（对齐 DSH 的「模型自然停止后检查未完成 TODO」语义，

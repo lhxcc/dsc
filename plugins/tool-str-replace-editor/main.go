@@ -295,6 +295,17 @@ func strReplaceEditorHandler(ctx context.Context, argsJSON json.RawMessage) (str
 		return "", fmt.Errorf("command is required (one of: view, create, str_replace, insert)")
 	}
 
+	// path 必填：缺失时不能静默落到工作区根（空路径经 safePath 变成工作区根目录本身，
+	// create 报「是目录」/view 列出整个工作区，模型看不出是字段名写错）。沙箱已挡下
+	// 常规写调用时由沙箱提示；这里兜住 full-access、view 或其它绕过沙箱判定的路径，
+	// 文案与沙箱共用 dsc.MissingPathParamHint（不做别名兼容）。
+	if strings.TrimSpace(args.Path) == "" {
+		if hint := dsc.MissingPathParamHint("str_replace_editor", string(argsJSON)); hint != "" {
+			return "", fmt.Errorf("%s", hint)
+		}
+		return "", fmt.Errorf(`path is required (the file to view, create or edit)`)
+	}
+
 	// 使用安全路徑檢查；workspace 根統一來自 dsc.WorkspaceRoot
 	// （宿主按 config workspace_root 解析並經 DSC_WORKSPACE_ROOT 注入，對齊 DSH 單一策略歸屬）
 	workspaceRoot := dsc.WorkspaceRoot()

@@ -166,3 +166,30 @@ func TestStreamAccumulatorRepeatedStartGap(t *testing.T) {
 		{Type: "tool_use", ID: "toolu_1", Name: "echo", Input: []byte(`{}`)},
 	})
 }
+
+// TestConcatReasoningStreamsPerDelta 回归「思考过程不流式」：SDK 对 thinking_delta
+// 只累加到 block.Thinking、块结束才回写 JSON.raw，因此 concatReasoning 必须在
+// content_block_stop 之前就逐 delta 读到新增内容（用 AsThinking() 会一直为空、
+// 块结束时整段跳出）。
+func TestConcatReasoningStreamsPerDelta(t *testing.T) {
+	acc := newStreamAccumulator()
+	steps := []string{
+		`{"type": "message_start", "message": {}}`,
+		`{"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}`,
+		`{"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "先分析"}}`,
+		`{"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "这个问题。"}}`,
+		`{"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}}`,
+		`{"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "结论如上。"}}`,
+		`{"type": "content_block_stop", "index": 0}`,
+	}
+	wants := []string{"", "", "先分析", "先分析这个问题。", "先分析这个问题。", "先分析这个问题。结论如上。", "先分析这个问题。结论如上。"}
+	for i, s := range steps {
+		if err := acc.accumulate(eventFromJSON(t, s)); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if got := concatReasoning(acc.msg.Content); got != wants[i] {
+			t.Fatalf("step %d concatReasoning = %q, want %q", i, got, wants[i])
+		}
+	}
+}
+

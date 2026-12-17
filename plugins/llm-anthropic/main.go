@@ -501,13 +501,18 @@ func concatText(blocks []anthropic.ContentBlockUnion) string {
 	return b.String()
 }
 
-// concatReasoning 拼接消息中所有 thinking 块的内容（思考过程）
+// concatReasoning 拼接消息中所有 thinking 块的内容（思考过程）。
+//
+// 必须直接读累积字段 block.Thinking，不能用 block.AsThinking()：SDK 的
+// Message.Accumulate 对 thinking_delta 只把内容累加到 ContentBlockUnion.Thinking，
+// 直到 content_block_stop / message_stop 才经 refreshContentBlockRaw 回写
+// JSON.raw；而 AsThinking() 是从 JSON.raw 反序列化的，读到的始终是开始时的空值，
+// 会让思考过程整段延迟到块结束才出现（桌面版/TUI 都无法流式看到思考）。
 func concatReasoning(blocks []anthropic.ContentBlockUnion) string {
 	var b strings.Builder
 	for _, block := range blocks {
-		// 嘗試作為 thinking 塊訪問
-		if thinkingBlock := block.AsThinking(); thinkingBlock.Thinking != "" {
-			b.WriteString(thinkingBlock.Thinking)
+		if block.Type == "thinking" && block.Thinking != "" {
+			b.WriteString(block.Thinking)
 		}
 	}
 	return b.String()

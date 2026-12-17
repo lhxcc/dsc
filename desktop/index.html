@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DSC</title>
+  </head>
+  <body>
+    <!-- 像素化品牌标记（与 seppia 同一套点阵语言） -->
+    <svg class="hidden" aria-hidden="true">
+      <symbol id="dsc-mark" viewBox="0 0 16 16" shape-rendering="crispEdges">
+        <path fill="currentColor" d="M3 4h2v9H3zM7 1h2v12H7zM11 6h2v7h-2z" />
+        <path stroke="currentColor" stroke-dasharray="1 1" d="M2.5 13.5h11" />
+      </symbol>
+    </svg>
+
+    <div id="backdrop" class="backdrop hidden"></div>
+
+    <div id="app" class="app">
+      <aside id="sidebar" class="sidebar">
+        <div class="sb-head">
+          <div class="row" style="gap:10px">
+            <svg width="16" height="16" aria-hidden="true"><use href="#dsc-mark" /></svg>
+            <span class="mono-num brand-name">DSC</span>
+            <span class="brand-ver mono-num">DESKTOP</span>
+          </div>
+          <button id="btn-sidebar-close" class="btn btn-ghost lg-hide" type="button" title="收起侧栏">
+            ✕
+          </button>
+        </div>
+
+        <div class="sb-new">
+          <button id="btn-new" class="btn btn-new" type="button">
+            <span class="row" style="gap:8px"><span class="muted">＋</span><span>新建会话</span></span>
+          </button>
+        </div>
+
+        <div class="side-section">
+          <div class="side-label">
+            <span class="sf-label">工作区</span>
+          </div>
+          <div id="workspace" class="card workspace">
+            <div id="workspace-name" class="workspace-name">—</div>
+            <div id="workspace-path" class="workspace-path mono-num" title=""></div>
+          </div>
+          <div class="mode-row">
+            <span class="sf-label">模式</span>
+            <select id="sel-mode" class="mini-select mono-num" title="切换工作模式（config/presets/<name>.yaml）"></select>
+          </div>
+        </div>
+
+        <div class="side-section grow">
+          <div class="side-label">
+            <span class="sf-label">会话</span>
+            <span id="session-count" class="side-count mono-num"></span>
+          </div>
+          <div id="sessions" class="sessions"></div>
+        </div>
+
+        <div class="side-tools">
+          <button class="btn tool-btn" type="button" data-panel="skills">技能</button>
+          <button class="btn tool-btn" type="button" data-panel="plugins">插件</button>
+          <button class="btn tool-btn" type="button" data-panel="crons">定时</button>
+          <button class="btn tool-btn" type="button" data-panel="jobs">任务</button>
+          <button class="btn tool-btn" type="button" data-panel="configs">配置</button>
+          <button class="btn tool-btn" type="button" data-panel="help">帮助</button>
+        </div>
+
+        <div class="side-foot">
+          <div class="card hw-card">
+            <div class="row between">
+              <div class="row grow" style="gap:8px;min-width:0">
+                <span id="status-dot" class="status-dot" data-state="busy"></span>
+                <span id="side-status" class="mono-num trunc side-status">启动中</span>
+              </div>
+            </div>
+            <div class="hw-sec">
+              <div class="row between" style="gap:8px">
+                <span class="sf-label">上下文</span>
+                <span id="meter-text" class="mono-num muted meter-text"></span>
+              </div>
+              <div class="ramp-bar">
+                <div id="meter-fill" class="ramp-fill" data-empty="1" data-level="normal"></div>
+              </div>
+            </div>
+            <div class="hw-sec model-line">
+              <span class="model-dot"></span>
+              <span id="model-name" class="model-name mono-num"></span>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div id="main" class="main">
+        <header id="topbar" class="topbar">
+          <div class="top-left">
+            <button id="btn-menu" class="btn btn-ghost lg-hide" type="button" title="展开侧栏">☰</button>
+            <svg width="16" height="16" class="lg-hide" aria-hidden="true"><use href="#dsc-mark" /></svg>
+            <span id="session-title" class="session-title mono-num">会话</span>
+            <span id="plan-badge" class="chip plan-badge hidden">plan</span>
+            <span id="busy-badge" class="chip busy-badge hidden">运行中</span>
+          </div>
+          <div class="top-right">
+            <span id="top-metrics" class="top-metrics mono-num"></span>
+            <button id="btn-theme" class="btn btn-icon" type="button" title="切换深色 / 浅色主题" aria-label="切换主题">
+              ☀
+            </button>
+          </div>
+        </header>
+
+        <section id="view" class="scroller">
+          <div id="hero" class="hero empty">
+            <svg width="32" height="32" aria-hidden="true"><use href="#dsc-mark" /></svg>
+            <h1 id="hero-title" class="mono-num">DSC.</h1>
+            <p id="hero-sub" class="hero-sub mono-num">正在启动…</p>
+          </div>
+          <div id="messages" class="messages"></div>
+        </section>
+
+        <div id="todo-panel" class="todo-panel hidden"></div>
+
+        <footer id="composer-wrap" class="footer composer-wrap">
+          <div id="suggest" class="suggest hidden"></div>
+          <div id="composer" class="card composer">
+            <textarea
+              id="input"
+              class="input prompt-in"
+              rows="1"
+              spellcheck="false"
+              placeholder="给 DSC 发消息…（/ 调出命令，@ 选择图片，也可拖入图片）"
+            ></textarea>
+            <div class="composer-bar comp-bar">
+              <div class="left">
+                <label class="chip pill" title="沙箱策略">
+                  <span class="pill-cap">沙箱</span>
+                  <select id="sel-sandbox" class="pill-select">
+                    <option value="read-only">只读</option>
+                    <option value="workspace-write">工作区可写</option>
+                    <option value="full-access">完全访问</option>
+                  </select>
+                </label>
+                <label class="chip pill" title="审批策略">
+                  <span class="pill-cap">审批</span>
+                  <select id="sel-approval" class="pill-select">
+                    <option value="ask">询问</option>
+                    <option value="never">自动拒绝</option>
+                  </select>
+                </label>
+                <button id="btn-plan" class="chip pill pill-btn" type="button" title="进入 / 退出 plan 模式">
+                  plan
+                </button>
+              </div>
+              <div class="right">
+                <label class="chip pill" title="思考强度：即时写入 config.yaml 并热重载 LLM 插件生效">
+                  <span class="pill-cap">思考强度</span>
+                  <select id="sel-effort" class="pill-select">
+                    <option value="">默认</option>
+                    <option value="none">关闭</option>
+                    <option value="minimal">极低</option>
+                    <option value="low">低</option>
+                    <option value="medium">中</option>
+                    <option value="high">高</option>
+                    <option value="max">最高</option>
+                  </select>
+                </label>
+                <button id="btn-stop" class="btn btn-stop stop-btn hidden" type="button">停止</button>
+                <button id="btn-send" class="btn btn-accent send-btn" type="button" disabled>发送</button>
+              </div>
+            </div>
+          </div>
+          <div class="hint mono-num">Enter 发送 · Shift+Enter 换行 · / 命令 · @ 选择图片 · 可拖入图片文件</div>
+        </footer>
+      </div>
+    </div>
+
+    <div id="panel-modal" class="overlay hidden">
+      <div class="card modal">
+        <div class="modal-head">
+          <span id="panel-title" class="modal-title sf-label"></span>
+          <button id="panel-close" class="btn btn-ghost icon-btn" type="button" title="关闭">✕</button>
+        </div>
+        <div id="panel-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <div id="ask-modal" class="overlay ask-overlay hidden">
+      <div class="card modal ask-modal">
+        <div class="modal-head">
+          <span id="ask-title" class="modal-title sf-label">需要你的确认</span>
+          <span id="ask-kind" class="ask-kind mono-num"></span>
+        </div>
+        <div id="ask-body" class="modal-body"></div>
+        <div class="modal-foot">
+          <button id="ask-cancel" class="btn ghost-btn" type="button">取消</button>
+          <button id="ask-submit" class="btn btn-accent primary-btn" type="button">提交</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toasts" class="toasts"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
