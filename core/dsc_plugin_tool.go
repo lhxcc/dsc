@@ -152,6 +152,14 @@ func (t *installDscPluginTool) install(ctx context.Context, ptype, name, source 
 	dirBase := name
 	pluginRoot := PJoin(t.m.pluginsRoot(), dirBase)
 
+	// 重复安装同名插件直接拒绝：覆盖正在使用的目录等于静默替换（失败时还会把
+	// 原有安装一起删掉），替换应走 upgrade_dsc_plugin，重装应先 uninstall。
+	if _, statErr := os.Stat(pluginRoot); statErr == nil {
+		return fmt.Errorf("%s is already installed at %s: use upgrade_dsc_plugin to replace it, or uninstall it first", dirBase, pluginRoot)
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("stat %s: %w", pluginRoot, statErr)
+	}
+
 	// 拷贝来源到约定目录
 	if err := copyPluginSource(source, pluginRoot, t.m.execName(dirBase)); err != nil {
 		return err
