@@ -962,10 +962,16 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(PDir(dst), 0755); err != nil {
 		return err
 	}
-	out, err := os.Create(dst)
+	// 按来源权限位创建：插件可执行文件必须保留执行位，否则安装后 fork/exec 直接
+	// permission denied（备份恢复同理，恢复出来的二进制同样要能起来）。
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
 	if err != nil {
 		return err
 	}
@@ -973,7 +979,11 @@ func copyFile(src, dst string) error {
 	if _, err := io.Copy(out, in); err != nil {
 		return err
 	}
-	return out.Sync()
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	// 覆盖已存在的目标时 O_TRUNC 不改权限位：显式对齐，避免旧文件的 0644 留下。
+	return os.Chmod(dst, fi.Mode().Perm())
 }
 
 // extractField 从扁平 JSON 结果中取字段（供视图展示）。
