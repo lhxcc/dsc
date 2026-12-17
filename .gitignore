@@ -60,3 +60,6 @@ git-dev.md
 
 # 插件运行期临时目录（如 tool-pdf 的 /tmp 映射），是产物不是源码
 plugins/*/temp/
+
+bench-out/
+.vscode/
