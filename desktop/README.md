@@ -33,7 +33,7 @@ desktop/
 启动时宿主按以下顺序解析运行目录：
 
 1. 环境变量 `DSC_HOME`（显式覆盖，不再探测）；
-2. 可执行文件旁的 `dsc-runtime/`（打包产物；开发期 `mygo dev` 也会把它同步到 `.mygo/dev/<platform>/dsc-runtime/`）；
+2. 内置运行时：可执行文件旁的 `dsc-runtime/`（打包产物；开发期 `mygo dev` 也会把它同步到 `.mygo/dev/<platform>/dsc-runtime/`）；macOS 的 `.app` 里可执行文件位于 `Contents/MacOS`、资源位于 `Contents/Resources`，因此同时探测 `Contents/Resources/dsc-runtime/`；
 3. 可执行文件所在目录本身（旧布局：宿主直接放在 DSC 运行目录内）；
 4. 当前工作目录及其 `dsc-runtime/`；
 5. 从可执行文件目录 / 当前目录向上若干级的 `dsc-runtime/`、仓库 `dist/dsc-for-<platform>/` 与祖先目录本身。

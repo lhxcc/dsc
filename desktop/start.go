@@ -60,7 +60,8 @@ func (h *Host) finishStart(err error) {
 // config/config.example.yaml）的候选目录）：
 //  1. DSC_HOME 环境变量（显式覆盖）；
 //  2. 内置运行时：可执行文件旁的 dsc-runtime/（打包产物；开发期 mygo dev 也会把它
-//     同步到 .mygo/dev/<platform>/dsc-runtime/）——自带运行时始终优先，缺 config.yaml
+//     同步到 .mygo/dev/<platform>/dsc-runtime/），macOS 上另含 .app 包内的
+//     Contents/Resources/dsc-runtime/——自带运行时始终优先，缺 config.yaml
 //     时由 boot 用模板生成，不会退化去用外部目录；
 //  3. 旧布局：可执行文件所在目录本身（直接放在 DSC 运行目录里的情形）；
 //  4. 启动目录（cwd）及其 dsc-runtime/；
@@ -81,8 +82,12 @@ func resolveHomeDir() string {
 		}
 	}
 	cwd, _ := os.Getwd()
-	cwd = core.PClean(cwd)
+	return resolveHomeDirFrom(exeDir, core.PClean(cwd))
+}
 
+// resolveHomeDirFrom 在已知可执行文件目录与启动目录的前提下挑运行目录。拆出来是为了
+// 让 .app bundle 这类平台布局可以被测试覆盖（见 start_test.go），不依赖真实进程路径。
+func resolveHomeDirFrom(exeDir, cwd string) string {
 	seen := map[string]bool{}
 	var candidates []string
 	add := func(dir string) {
@@ -97,8 +102,11 @@ func resolveHomeDir() string {
 		candidates = append(candidates, dir)
 	}
 
-	// 1) 内置运行时与旧布局
+	// 1) 内置运行时与旧布局。macOS 的 .app 里可执行文件在 Contents/MacOS、资源在
+	// Contents/Resources（mygo build 把 dsc-runtime 放在资源目录），故按 bundle 布局
+	// 补一条候选；其他平台的同一路径不存在，add 时自然被跳过（重复路径另有去重）。
 	add(core.PJoin(exeDir, bundledRuntimeDirName))
+	add(core.PJoin(exeDir, "..", "Resources", bundledRuntimeDirName))
 	add(exeDir)
 	if cwd != "" && cwd != "." {
 		add(core.PJoin(cwd, bundledRuntimeDirName))
