@@ -17,6 +17,7 @@ import type {
   HostState,
   JobDto,
   PluginDto,
+  ProjectDto,
 } from "./mygo";
 import "./style.css";
 import "katex/dist/katex.min.css";
@@ -61,6 +62,10 @@ const sideStatus = el<HTMLElement>("side-status");
 const btnTheme = el<HTMLButtonElement>("btn-theme");
 const btnMenu = el<HTMLButtonElement>("btn-menu");
 const btnSidebarClose = el<HTMLButtonElement>("btn-sidebar-close");
+const projectSwitch = el<HTMLButtonElement>("project-switch");
+const projectNameEl = el<HTMLElement>("project-name");
+const projectPathEl = el<HTMLElement>("project-path");
+const projectMenu = el<HTMLElement>("project-menu");
 
 // ===== 主题 / 侧栏抽屉 =====
 
@@ -108,6 +113,9 @@ function updateStatus(st: HostState | null): void {
   } else if (!st || !st.ready) {
     state = "busy";
     text = "启动中";
+  } else if (st.switching) {
+    state = "busy";
+    text = "切换项目中";
   } else if (st.error) {
     state = "error";
     text = "启动异常";
@@ -128,6 +136,7 @@ function updateStatus(st: HostState | null): void {
 let host: HostState | null = null;
 let bootError = "";
 let prevSessionId = "";
+let prevProjectId = "";
 let prevReady = false;
 let historyToken = 0;
 
@@ -711,7 +720,9 @@ function applyState(st: HostState): void {
   prevReady = st.ready;
 
   if (st.ready && !st.error) {
-    if (st.sessionId !== prevSessionId || (becameReady && messages.childElementCount === 0)) {
+    const projectChanged = st.activeProjectId !== prevProjectId;
+    prevProjectId = st.activeProjectId;
+    if (projectChanged || st.sessionId !== prevSessionId || (becameReady && messages.childElementCount === 0)) {
       prevSessionId = st.sessionId;
       currentTurn = st.turn;
       currentStep = st.step;
@@ -731,11 +742,66 @@ function applyState(st: HostState): void {
   void prev;
 }
 
-function applySidebar(st: HostState): void {
-  el("workspace-name").textContent = st.workspaceRoot ? basename(st.workspaceRoot) : "—";
-  const wp = el<HTMLElement>("workspace-path");
-  wp.textContent = st.workspaceRoot || "";
-  wp.title = st.workspaceRoot || "";
+function renderProjectMenu(st: HostState): void {
+  projectMenu.replaceChildren();
+  const list = st.projects ?? [];
+  if (!list.length) {
+    projectMenu.append(divText("project-menu-empty", "暂无项目"));
+  }
+  for (const p of list) {
+    const item = div(
+      "project-menu-item" +
+        (p.current ? " current" : "") +
+        (p.available ? "" : " unavailable"),
+    );
+    const main = div("project-menu-main");
+    main.append(divText("project-menu-name", p.name || p.path));
+    main.append(divText("project-menu-path mono-num", p.path));
+    item.append(main);
+    if (!p.available) {
+      item.append(divText("state-tag disabled", "路径不存在"));
+    } else if (p.current) {
+      item.append(divText("project-menu-check", "✓"));
+    } else {
+      item.addEventListener("click", () => {
+        projectMenu.classList.add("hidden");
+        setSidebarOpen(false);
+        void Dsc.openProject(p.id).catch((e) => pushToast("切换项目失败", errText(e), true));
+      });
+    }
+    projectMenu.append(item);
+  }
+  projectMenu.append(div("project-menu-sep"));
+  const openBtn = button("打开文件夹…", "project-menu-action");
+  openBtn.addEventListener("click", () => {
+    projectMenu.classList.add("hidden");
+    void pickAndOpenProject();
+  });
+  const manageBtn = button("管理项目…", "project-menu-action");
+  manageBtn.addEventListener("click", () => {
+    projectMenu.classList.add("hidden");
+    setSidebarOpen(false);
+    openPanel("项目管理", buildProjectsPanel);
+  });
+  projectMenu.append(openBtn, manageBtn);
+}
+
+async function pickAndOpenProject(): Promise<void> {
+  try {
+    const path = await Dsc.pickProjectFolder();
+    if (!path) return;
+    const proj = await Dsc.createProject(path);
+    await Dsc.openProject(proj.id);
+  } catch (e) {
+    pushToast("打开项目失败", errText(e), true);
+  }
+}
+
+function applySidebar(st: HostState): void {  const current = st.projects?.find((p) => p.id === st.activeProjectId);
+  projectNameEl.textContent = current?.name || (st.workspaceRoot ? basename(st.workspaceRoot) : "—");
+  projectPathEl.textContent = current?.path || st.workspaceRoot || "";
+  projectPathEl.title = projectPathEl.textContent;
+  renderProjectMenu(st);
 
   modelNameEl.textContent = st.modelName || "—";
 
@@ -789,15 +855,16 @@ function applySidebar(st: HostState): void {
 
 function applyControls(st: HostState): void {
   const ready = st.ready && !st.error;
-  btnSend.disabled = !ready;
-  inputEl.disabled = !st.ready;
-  selMode.disabled = !ready;
-  selSandbox.disabled = !ready;
-  selApproval.disabled = !ready;
+  const switching = !!st.switching;
+  btnSend.disabled = !ready || switching;
+  inputEl.disabled = !st.ready || switching;
+  selMode.disabled = !ready || switching;
+  selSandbox.disabled = !ready || switching;
+  selApproval.disabled = !ready || switching;
   // 思考强度切换会热重载 LLM 插件，运行中禁用（避免打断当前回合）。
-  selEffort.disabled = !ready || st.busy;
-  btnPlan.disabled = !ready;
-  btnNew.disabled = !ready;
+  selEffort.disabled = !ready || st.busy || switching;
+  btnPlan.disabled = !ready || switching;
+  btnNew.disabled = !ready || switching;
 
   if (st.sandbox) selSandbox.value = st.sandbox;
   if (st.approval) selApproval.value = st.approval;
@@ -1450,6 +1517,99 @@ async function buildHelpPanel(body: HTMLElement): Promise<void> {
   body.append(divText("panel-pre", h.text));
 }
 
+function projectRow(p: ProjectDto, refresh: () => Promise<void>, errEl: HTMLElement): HTMLElement {
+  const row = div("panel-row project-row");
+  const main = div("main");
+  main.append(divText("title", p.name + (p.current ? "（当前）" : "") + (p.available ? "" : "（路径不存在）")));
+  main.append(divText("sub", p.path));
+  const actions = div("actions");
+  if (p.available && !p.current) {
+    const open = button("切换", "small-btn");
+    open.addEventListener("click", () => {
+      open.disabled = true;
+      void Dsc.openProject(p.id)
+        .then(() => refresh())
+        .catch((e) => {
+          open.disabled = false;
+          errEl.textContent = "切换失败: " + errText(e);
+        });
+    });
+    actions.append(open);
+  }
+  if (!p.available) {
+    const locate = button("重新定位…", "small-btn");
+    locate.addEventListener("click", () => {
+      locate.disabled = true;
+      void Dsc.relocateProject(p.id)
+        .then(() => refresh())
+        .catch((e) => {
+          locate.disabled = false;
+          errEl.textContent = "重新定位失败: " + errText(e);
+        });
+    });
+    actions.append(locate);
+  }
+  const pin = button(p.pinned ? "取消置顶" : "置顶", "small-btn");
+  pin.addEventListener("click", () => {
+    void Dsc.setProjectPinned(p.id, !p.pinned)
+      .then(() => refresh())
+      .catch((e) => (errEl.textContent = "操作失败: " + errText(e)));
+  });
+  actions.append(pin);
+
+  const rename = button("重命名", "small-btn");
+  rename.addEventListener("click", () => {
+    const name = window.prompt("项目名称", p.name);
+    if (!name || !name.trim()) return;
+    void Dsc.renameProject(p.id, name.trim())
+      .then(() => refresh())
+      .catch((e) => (errEl.textContent = "重命名失败: " + errText(e)));
+  });
+  actions.append(rename);
+
+  const remove = button("移除", "small-btn danger");
+  remove.addEventListener("click", () => {
+    if (!window.confirm(`从列表移除项目「${p.name}」？（不会删除磁盘文件）`)) return;
+    const deleteData = window.confirm("是否同时删除该项目的本地数据（会话/记忆/附件）？此操作不可恢复。\n选择「取消」= 只从列表移除。");
+    void Dsc.removeProject(p.id, deleteData)
+      .then(() => refresh())
+      .catch((e) => (errEl.textContent = "移除失败: " + errText(e)));
+  });
+  actions.append(remove);
+
+  row.append(main, actions);
+  return row;
+}
+
+async function buildProjectsPanel(body: HTMLElement): Promise<void> {
+  const errEl = divText("panel-error", "");
+  const refresh = async (): Promise<void> => {
+    body.replaceChildren(errEl);
+    errEl.textContent = "";
+    try {
+      const list = await Dsc.projects();
+      if (!list.length) {
+        body.append(divText("panel-empty", "暂无项目。用「打开文件夹」把工作目录加入列表。"));
+      }
+      for (const p of list) {
+        body.append(projectRow(p, refresh, errEl));
+      }
+      const actions = div("panel-actions");
+      const open = button("打开文件夹…", "small-btn");
+      open.addEventListener("click", () => {
+        void pickAndOpenProject()
+          .then(() => refresh())
+          .catch((e) => (errEl.textContent = "打开项目失败: " + errText(e)));
+      });
+      actions.append(open);
+      body.append(actions);
+    } catch (e) {
+      body.append(divText("panel-error", "加载项目失败: " + errText(e)));
+    }
+  };
+  await refresh();
+}
+
 function openPanelByName(kind: string): void {
   switch (kind) {
     case "skills":
@@ -1466,6 +1626,9 @@ function openPanelByName(kind: string): void {
       break;
     case "configs":
       openPanel("配置档", buildConfigsPanel);
+      break;
+    case "projects":
+      openPanel("项目管理", buildProjectsPanel);
       break;
     case "help":
       openPanel("帮助", buildHelpPanel);
@@ -1887,6 +2050,17 @@ function bindUi(): void {
     });
   }
 
+  projectSwitch.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    projectMenu.classList.toggle("hidden");
+  });
+  document.addEventListener("click", (ev) => {
+    if (projectMenu.classList.contains("hidden")) return;
+    const target = ev.target as Node | null;
+    if (target && (projectMenu.contains(target) || projectSwitch.contains(target))) return;
+    projectMenu.classList.add("hidden");
+  });
+
   el("panel-close").addEventListener("click", closePanel);
   el("panel-modal").addEventListener("mousedown", (ev) => {
     if (ev.target === el("panel-modal")) closePanel();
@@ -1905,6 +2079,11 @@ function bindUi(): void {
     if (panelOpen) {
       ev.preventDefault();
       closePanel();
+      return;
+    }
+    if (!projectMenu.classList.contains("hidden")) {
+      ev.preventDefault();
+      projectMenu.classList.add("hidden");
       return;
     }
     if (!suggestEl.classList.contains("hidden")) {

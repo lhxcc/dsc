@@ -177,6 +177,9 @@ export interface HostState {
   usedTokens: number;
   sessionId: string;
   sessions: SessionDto[];
+  activeProjectId: string;
+  projects: ProjectDto[];
+  switching: boolean;
   modes: ModeDto[];
   sandbox: string;
   approval: string;
@@ -245,6 +248,20 @@ export interface PluginDto {
 }
 
 /**
+ * ProjectDto 是一个项目的展示快照。Available 实时反映 Path 是否仍是可用目录，
+ * 失效项目在页面上提供「重新定位 / 移除」而不是静默消失。
+ */
+export interface ProjectDto {
+  id: string;
+  path: string;
+  name: string;
+  pinned: boolean;
+  lastOpenedAt: number;
+  current: boolean;
+  available: boolean;
+}
+
+/**
  * SendResult 是一次用户提交的结果：忙碌时消息被实时注入当前回合，
  * Warning 非空时页面应在用户气泡下追加系统提示。
  */
@@ -304,6 +321,8 @@ export const Dsc = {
   answer: bind<[string, AskAnswer], void>("Dsc.Answer", (id: string, ans: AskAnswer) => [id, ans]),
   /** ConfigProfiles 列出 config/ 下可切换的配置档（config.<name>.yaml）。 */
   configProfiles: bind<[], ConfigProfilesDto>("Dsc.ConfigProfiles", () => []),
+  /** CreateProject 把一个目录加入项目列表（已存在则返回原记录），不切换。 */
+  createProject: bind<[string], ProjectDto>("Dsc.CreateProject", (path: string) => [path]),
   /** CronAdd 新增定时任务（cronExpr 为标准 5 段 cron 表达式）。 */
   cronAdd: bind<[string, string, boolean], CronDto>("Dsc.CronAdd", (cronExpr: string, prompt: string, notify: boolean) => [cronExpr, prompt, notify]),
   /** CronList 列出全部定时任务。 */
@@ -332,13 +351,28 @@ export const Dsc = {
   killJob: bind<[string, string], KillResultDto>("Dsc.KillJob", (id: string, reason: string) => [id, reason]),
   /** NewSession 新建一个会话并切换过去。 */
   newSession: bind<[], string>("Dsc.NewSession", () => []),
+  /** OpenProject 切换到指定项目（重建宿主运行时）；忙时与后台任务运行时拒绝。 */
+  openProject: bind<[string], ProjectDto>("Dsc.OpenProject", (id: string) => [id]),
   /**
    * PickImage 打开系统文件选择框挑选一张图片（png/jpg/jpeg/gif/webp），
    * 返回所选文件的绝对路径；用户取消时返回空串。页面据此在输入框插入 `@路径`。
    */
   pickImage: bind<[], string>("Dsc.PickImage", () => []),
+  /** PickProjectFolder 打开系统目录选择框，返回所选目录；取消时返回空串。 */
+  pickProjectFolder: bind<[], string>("Dsc.PickProjectFolder", () => []),
   /** PluginAdmin 执行一条插件管理子命令（走宿主工具流水线，与模型同一实现）。 */
   pluginAdmin: bind<[string, string[]], PluginAdminResult>("Dsc.PluginAdmin", (sub: string, argv: string[]) => [sub, argv]),
+  /** Projects 返回项目列表（已排序）。 */
+  projects: bind<[], ProjectDto[]>("Dsc.Projects", () => []),
+  /** RelocateProject 为失效项目重新选择目录：保留 ID 与会话；若它是当前项目则重新拉起。 */
+  relocateProject: bind<[string], ProjectDto>("Dsc.RelocateProject", (id: string) => [id]),
+  /**
+   * RemoveProject 从列表移除项目；deleteData=true 时同时删除该项目的数据目录。
+   * 不允许移除当前项目（需先切换到其它项目）。
+   */
+  removeProject: bind<[string, boolean], void>("Dsc.RemoveProject", (id: string, deleteData: boolean) => [id, deleteData]),
+  /** RenameProject 修改项目显示名（不改路径）。 */
+  renameProject: bind<[string, string], void>("Dsc.RenameProject", (id: string, name: string) => [id, name]),
   /** RunCommand 执行插件声明的斜杆命令（按声明分发）。 */
   runCommand: bind<[string, string], CommandResultDto>("Dsc.RunCommand", (name: string, args: string) => [name, args]),
   /**
@@ -359,6 +393,8 @@ export const Dsc = {
   setMode: bind<[string], void>("Dsc.SetMode", (mode: string) => [mode]),
   /** SetPlan 进入/退出 plan 模式。 */
   setPlan: bind<[boolean], void>("Dsc.SetPlan", (on: boolean) => [on]),
+  /** SetProjectPinned 置顶/取消置顶。 */
+  setProjectPinned: bind<[string, boolean], void>("Dsc.SetProjectPinned", (id: string, pinned: boolean) => [id, pinned]),
   /**
    * SetReasoningEffort 切换思考强度（DSC_REASONING_EFFORT：none/minimal/low/medium/
    * high/max，空串恢复默认）：写回 config.yaml 并热重载活动 LLM 插件，即时生效。

@@ -37,11 +37,15 @@
 
         <div class="side-section">
           <div class="side-label">
-            <span class="sf-label">工作区</span>
+            <span class="sf-label">项目</span>
           </div>
-          <div id="workspace" class="card workspace">
-            <div id="workspace-name" class="workspace-name">—</div>
-            <div id="workspace-path" class="workspace-path mono-num" title=""></div>
+          <div class="project-wrap">
+            <button id="project-switch" class="card workspace project-switch" type="button" title="切换项目">
+              <span id="project-name" class="workspace-name">—</span>
+              <span id="project-path" class="workspace-path mono-num"></span>
+              <span id="project-caret" class="project-caret">▾</span>
+            </button>
+            <div id="project-menu" class="project-menu hidden"></div>
           </div>
           <div class="mode-row">
             <span class="sf-label">模式</span>
@@ -63,6 +67,7 @@
           <button class="btn tool-btn" type="button" data-panel="crons">定时</button>
           <button class="btn tool-btn" type="button" data-panel="jobs">任务</button>
           <button class="btn tool-btn" type="button" data-panel="configs">配置</button>
+          <button class="btn tool-btn" type="button" data-panel="projects">项目</button>
           <button class="btn tool-btn" type="button" data-panel="help">帮助</button>
         </div>
 

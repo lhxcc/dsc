@@ -1831,3 +1831,110 @@ table.plugin-table td {
     padding-inline: 24px;
   }
 }
+
+/* ===== 项目切换器与项目菜单 ===== */
+.project-wrap {
+  position: relative;
+}
+.project-switch {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  position: relative;
+  padding-right: 26px;
+}
+.project-caret {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.project-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  max-height: 60vh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.project-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.project-menu-item:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+.project-menu-item.current {
+  cursor: default;
+}
+.project-menu-item.unavailable {
+  opacity: 0.6;
+  cursor: default;
+}
+.project-menu-main {
+  min-width: 0;
+  flex: 1;
+}
+.project-menu-name {
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-menu-path {
+  font-size: 10px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.project-menu-check {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.project-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
+}
+.project-menu-action {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.project-menu-action:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+.project-menu-empty {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.project-row .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
