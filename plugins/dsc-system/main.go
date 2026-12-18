@@ -115,6 +115,9 @@ func main() {
 			return handleDscSystemEvent(ctx, eventType, dataJSON,
 				compactionBasicServer, imageOffloadServer, reminderServer)
 		},
+		// 项目上下文：桌面端注入 DSC_PROJECT_* 时把活动项目与项目 AGENTS.md 注入
+		// system prompt（TUI 未设置该 env，返回空串，零影响）。
+		ContextFn: projectContextBlock,
 	})
 	// 互通：缓存宿主聚合 LLM 客户端供压缩摘要生成（未互联时截断式退化）
 	sdk.SetInterconnect(func(ctx context.Context, ic *dsc.Interconnect) error {

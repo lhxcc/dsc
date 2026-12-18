@@ -9,8 +9,6 @@ import (
 	"time"
 
 	dsc "dsc-sdk"
-
-	"dsc-sdk"
 	"dsc/proto"
 )
 

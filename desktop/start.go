@@ -459,6 +459,7 @@ func (h *Host) launch(lc launchConfig) error {
 	if err != nil {
 		return fail(err)
 	}
+	injectProjectEnv(merged, lc.project, dataDir)
 
 	llmModelName := boot.ResolveActiveModelName(llmEntries, activeLLMName)
 	boot.InjectModelName(merged, llmModelName)
@@ -518,6 +519,7 @@ func (h *Host) launch(lc launchConfig) error {
 				if err != nil {
 					return fail(fmt.Errorf("配置自愈后重建插件集失败: %w", err))
 				}
+				injectProjectEnv(merged, lc.project, dataDir)
 				if rerr := core.RestorePluginsDir(pluginsSnap, writePluginsDir, logger); rerr != nil {
 					logger.Warn("plugins dir restore skipped (no snapshot?)", "err", rerr)
 				}
@@ -610,6 +612,36 @@ func (h *Host) launch(lc launchConfig) error {
 	h.usedTokens = mgr.ContextTokens(sid)
 	h.mu.Unlock()
 	return nil
+}
+
+// injectProjectEnv 把项目身份传给所有插件进程：dsc-system 的项目上下文驻留据此
+// 贡献 system prompt。项目切换会重建插件进程，因此 env 快照总是当前项目。
+func injectProjectEnv(cfg *core.Config, rec projectRecord, dataDir string) {
+	if cfg == nil {
+		return
+	}
+	env := map[string]string{
+		"DSC_PROJECT_ID":   rec.ID,
+		"DSC_PROJECT_NAME": rec.Name,
+		"DSC_PROJECT_PATH": rec.Path,
+	}
+	if global := core.PJoin(dataDir, "AGENTS.md"); fileExists(global) {
+		env["DSC_PROJECT_GLOBAL_INSTRUCTIONS"] = global
+	}
+	for i := range cfg.Plugins {
+		e := &cfg.Plugins[i]
+		if e.Env == nil {
+			e.Env = map[string]string{}
+		}
+		for k, v := range env {
+			e.Env[k] = v
+		}
+	}
+}
+
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && !fi.IsDir()
 }
 
 // registerCompletionEvents 订阅后台任务/定时任务完成事件，转成页面提示 + 模型唤醒。
