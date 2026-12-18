@@ -33,7 +33,7 @@ func main() {
 	mygo.BindAs("Dsc", h)
 
 	mygo.App.SetName("DSC-Desktop")
-	mygo.App.SetVersion("3.1.2")
+	mygo.App.SetVersion("3.1.3")
 
 	mygo.App.OnBeforeQuit(func(_ *mygo.QuitEvent) {
 		h.close()
