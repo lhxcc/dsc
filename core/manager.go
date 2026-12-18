@@ -241,6 +241,13 @@ type ManagerConfig struct {
 	Handshake    plugin.HandshakeConfig
 	Logger       hclog.Logger
 	PluginLogger hclog.Logger // logger for go-core internal logs (e.g., core process exited)
+	// SessionDir / CronDir / PresetsDir / ExportDir 允许宿主把状态目录从 ExecDir
+	// 挪到别处（桌面端把用户数据放到 app data，bundle 只读）。为空时各自回退到
+	// ExecDir 下的原路径，TUI 行为不变。
+	SessionDir string
+	CronDir    string
+	PresetsDir string
+	ExportDir  string
 	// DebuggerEnabled 控制是否开放 /debugger/* 观察路由（默认关闭）。
 	// DEBUGGER 快照含完整会话历史，属敏感信息，仅在显式以 -debugger 启动时开放。
 	DebuggerEnabled bool
@@ -1469,10 +1476,25 @@ func (m *Manager) DeleteSession(id string) error {
 	return nil
 }
 
-// sessionDir 返回会话数据目录（<ExecDir>/sessions）。目录名与命名约定集中在
+// sessionDir 返回会话数据目录（默认 <ExecDir>/sessions）。目录名与命名约定集中在
 // session 包，宿主各处（Store、压缩状态清理、日志）一律经此取路径。
+// config.SessionDir 非空时优先（桌面端按项目隔离会话）。
 func (m *Manager) sessionDir() string {
+	if m.config != nil && m.config.SessionDir != "" {
+		return m.config.SessionDir
+	}
 	return session.Dir(m.config.ExecDir)
+}
+
+// SessionDir 返回当前会话数据目录（导出给宿主 UI 读取历史/目录）。
+func (m *Manager) SessionDir() string { return m.sessionDir() }
+
+// exportDir 返回会话导出目录：ExportDir 非空时优先，否则 <ExecDir>/exports。
+func (m *Manager) exportDir() string {
+	if m.config != nil && m.config.ExportDir != "" {
+		return m.config.ExportDir
+	}
+	return PJoin(m.config.ExecDir, "exports")
 }
 
 // sessionStore 打开/创建多会话 store（ExecDir/sessions）。
@@ -1494,7 +1516,7 @@ func (m *Manager) ExportSession(id string) (string, error) {
 	if sess == nil {
 		return "", fmt.Errorf("export session: session %q not found", id)
 	}
-	dir := PJoin(m.config.ExecDir, "exports")
+	dir := m.exportDir()
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("export session: %w", err)
 	}
@@ -3090,10 +3112,12 @@ func (m *Manager) SwitchMode(mode string) error {
 }
 
 // presetsDir 解析 preset 配置目录路径（与 SwitchMode 同一逻辑）。
-// 优先 m.config.ExecDir/config/presets，退回到可执行文件所在目录的
-// config/presets，再退回到 ./config/presets。未配置 ExecDir 时尝试
-// os.Executable() 推断。
+// 优先 config.PresetsDir（桌面端把 presets 放 app data），其次
+// m.config.ExecDir/config/presets，再退回可执行文件所在目录，最后 ./config/presets。
 func (m *Manager) presetsDir() string {
+	if m.config != nil && m.config.PresetsDir != "" {
+		return m.config.PresetsDir
+	}
 	if m.config.ExecDir != "" {
 		return PJoin(m.config.ExecDir, "config", "presets")
 	}

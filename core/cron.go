@@ -16,16 +16,24 @@ import (
 // 「一次运行落定了」），而「是否该把模型叫醒」看 Job.Notify，由消费方过滤。
 const CronDoneEvent EventName = "cron/done"
 
+// cronDir 返回定时任务存储目录：CronDir 非空时优先，否则 <ExecDir>/cron。
+func (m *Manager) cronDir() string {
+	if m.config != nil && m.config.CronDir != "" {
+		return m.config.CronDir
+	}
+	return PJoin(m.config.ExecDir, "cron")
+}
+
 // StartCron 启动 cron 定时任务调度器。任务执行经 subagent 工具走宿主工具流水线
 // （沙箱/审批门/策略插件裁决含 timeout-policy 的活跃续命超时），不占用主 agent
-// 的交互会话；任务定义持久化于 ExecDir/cron/cron.json。
+// 的交互会话；任务定义持久化于 cronDir()（默认 ExecDir/cron/cron.json）。
 func (m *Manager) StartCron() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cronScheduler != nil {
 		return fmt.Errorf("cron: scheduler already started")
 	}
-	store, err := cron.NewStore(PJoin(m.config.ExecDir, "cron"))
+	store, err := cron.NewStore(m.cronDir())
 	if err != nil {
 		return fmt.Errorf("cron: %w", err)
 	}
@@ -39,7 +47,7 @@ func (m *Manager) StartCron() error {
 		return fmt.Errorf("cron: %w", err)
 	}
 	m.cronScheduler = sch
-	m.logger.Info("cron scheduler started", "dir", PJoin(m.config.ExecDir, "cron"))
+	m.logger.Info("cron scheduler started", "dir", m.cronDir())
 	return nil
 }
 
