@@ -1,4 +1,4 @@
-// 本文件实现 `dsc version`：输出版本信息，格式为「v3.1.1 短哈希」或「v3.1.1」。
+// 本文件实现 `dsc version`：输出版本信息，格式为「v3.1.2 短哈希」或「v3.1.2」。
 //
 // 版本号单一来源是项目根目录的 VERSION 纯文本文件（//go:embed 编译期嵌入二进制），
 // 手工迭代版本号只改这一个文件，与源码分离。git 哈希由 Go 工具链在编译期自动注入
@@ -70,8 +70,8 @@ func gitRevision() string {
 	return ""
 }
 
-// printVersion 输出版本信息：git 工作树内编译输出「v3.1.1 短哈希」，
-// 否则仅输出版本号「v3.1.1」。
+// printVersion 输出版本信息：git 工作树内编译输出「v3.1.2 短哈希」，
+// 否则仅输出版本号「v3.1.2」。
 func printVersion() {
 	if rev := gitRevision(); rev != "" {
 		fmt.Printf("%s %s\n", versionString(), rev)
