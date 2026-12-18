@@ -37,13 +37,13 @@ type probeCacheDocument struct {
 type probeCache struct {
 	path string
 
-	mu       sync.Mutex
-	entries  map[string]probeCacheEntry
-	refresh  map[string]bool // 单飞标记：同一 base_url 同时只跑一个后台刷新
-	probe    func(baseURL string) int
-	now      func() int64
-	persist  func(doc probeCacheDocument) error
-	lastErr  error
+	mu      sync.Mutex
+	entries map[string]probeCacheEntry
+	refresh map[string]bool // 单飞标记：同一 base_url 同时只跑一个后台刷新
+	probe   func(baseURL string) int
+	now     func() int64
+	persist func(doc probeCacheDocument) error
+	lastErr error
 }
 
 // newProbeCache 打开（或初始化）<dataDir>/probe-cache.json。文件损坏时按空缓存处理。

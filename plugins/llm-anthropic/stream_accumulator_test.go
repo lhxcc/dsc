@@ -192,4 +192,3 @@ func TestConcatReasoningStreamsPerDelta(t *testing.T) {
 		}
 	}
 }
-
