@@ -7,12 +7,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"dsc/boot"
 	"dsc/core"
 	"dsc/cron"
 	"dsc/jobs"
-	"dsc/session"
 
 	"github.com/hashicorp/go-hclog"
 )
@@ -54,7 +54,7 @@ func (h *Host) finishStart(err error) {
 	h.emitStateEvent()
 }
 
-// resolveHomeDir 定位 DSC 运行目录（存放 config/config.yaml 与 plugins/ 的目录）。
+// resolveHomeDir 定位 DSC 运行目录（随包只读：plugins/、skills/、config 模板）。
 //
 // 查找顺序（按优先级取第一个同时含 plugins/ 与 config/config.yaml（或首启模板
 // config/config.example.yaml）的候选目录）：
@@ -158,23 +158,52 @@ func runtimeDirHas(dir string) bool {
 	return true
 }
 
-// seedConfigFromExample 在首次启动（config.yaml 不存在）时用随包的
-// config/config.example.yaml 生成 config.yaml，避免内置运行目录因缺配置而启动失败。
-func seedConfigFromExample(execDir, configPath string) (bool, error) {
-	if _, err := os.Stat(configPath); err == nil {
-		return false, nil
+// seedDataConfig 用随包模板初始化数据目录的 config/：config.yaml（缺失时）、
+// presets/、config.<profile>.yaml 与 examples/。目标已存在的文件一律保留，
+// 因此升级运行时新增的模板只补缺，不会覆盖用户改动。
+func seedDataConfig(runtimeDir, dataDir string) error {
+	cfgDir := core.PJoin(dataDir, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		return fmt.Errorf("创建配置目录: %w", err)
 	}
-	data, err := os.ReadFile(core.PJoin(execDir, "config", "config.example.yaml"))
+	runtimeCfgDir := core.PJoin(runtimeDir, "config")
+	target := core.PJoin(cfgDir, "config.yaml")
+	if _, err := os.Stat(target); os.IsNotExist(err) {
+		src := core.PJoin(runtimeCfgDir, "config.yaml")
+		if _, serr := os.Stat(src); serr != nil {
+			src = core.PJoin(runtimeCfgDir, "config.example.yaml")
+		}
+		if err := copyFilePreserveMode(src, target, 0o644); err != nil {
+			return fmt.Errorf("初始化 config.yaml: %w", err)
+		}
+	}
+	for _, sub := range []string{"presets", "examples"} {
+		src := core.PJoin(runtimeCfgDir, sub)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if err := copyTreePreserveMode(src, core.PJoin(cfgDir, sub)); err != nil {
+			return fmt.Errorf("初始化 %s: %w", sub, err)
+		}
+	}
+	entries, err := os.ReadDir(runtimeCfgDir)
 	if err != nil {
-		return false, err
+		return nil // 运行时无 config 目录：由 launch 的 config 读取报错说明
 	}
-	if err := os.MkdirAll(core.PDir(configPath), 0o755); err != nil {
-		return false, err
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "config.") || !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		dst := core.PJoin(cfgDir, name)
+		if _, serr := os.Stat(dst); serr == nil {
+			continue
+		}
+		if err := copyFilePreserveMode(core.PJoin(runtimeCfgDir, name), dst, 0o644); err != nil {
+			return fmt.Errorf("初始化 %s: %w", name, err)
+		}
 	}
-	if err := os.WriteFile(configPath, data, 0o644); err != nil {
-		return false, err
-	}
-	return true, nil
+	return nil
 }
 
 func setEnvDefault(key, val string) {
@@ -183,25 +212,120 @@ func setEnvDefault(key, val string) {
 	}
 }
 
-// boot 复用 boot/core 包完成与 TUI 根入口一致的装配，然后把可服务状态挂到 Host。
-func (h *Host) boot() error {
-	execDir := resolveHomeDir()
-	cwd, err := os.Getwd()
-	if err != nil || cwd == "" {
-		cwd = execDir
+// projectPathsFor 返回项目状态目录。legacy 布局下的「默认项目」复用数据根下的
+// sessions/memory/attachments/temp/cron（不迁移，TUI 共用目录不受影响）；其余项目
+// 一律使用 projects/<id>/ 独立目录。
+func projectPathsFor(dataDir string, rec projectRecord, useLegacy bool) projectPaths {
+	if useLegacy {
+		return projectPaths{
+			Root:        dataDir,
+			Sessions:    core.PJoin(dataDir, "sessions"),
+			Memory:      core.PJoin(dataDir, core.MemoryDirName),
+			Attachments: core.PJoin(dataDir, "attachments"),
+			Temp:        core.PJoin(dataDir, "temp"),
+			Cron:        core.PJoin(dataDir, "cron"),
+		}
 	}
-	absCwd, aerr := core.PAbs(cwd)
-	if aerr != nil {
-		absCwd = core.PClean(cwd)
+	return projectDirs(dataDir, rec)
+}
+
+// boot 解析运行目录/数据目录与项目注册表，选出活动项目后交给 launch 完成装配。
+func (h *Host) boot() error {
+	runtimeDir := resolveHomeDir()
+	dataDir, legacy, err := resolveDataDir(runtimeDir)
+	if err != nil {
+		return err
+	}
+	if err := seedDataConfig(runtimeDir, dataDir); err != nil {
+		return fmt.Errorf("初始化数据目录失败: %w", err)
 	}
 
-	// 与根入口一致的目录型环境变量默认值（插件进程继承宿主环境）。
-	setEnvDefault("DSC_ATTACHMENT_DIR", core.PJoin(execDir, "attachments"))
-	setEnvDefault("DSC_TEMP_DIR", core.PJoin(execDir, "temp"))
-	_ = os.MkdirAll(os.Getenv("DSC_TEMP_DIR"), 0o755)
-	setEnvDefault("DSC_SESSION_DIR", session.Dir(execDir))
-	setEnvDefault("DSC_MEMORY_DIR", core.PJoin(execDir, core.MemoryDirName))
-	setEnvDefault("DSC_SKILLS_DIR", core.PJoin(execDir, "skills"))
+	reg, regErr := loadRegistry(dataDir)
+	if regErr != nil {
+		// 注册表与备份都不可用：按空注册表继续，下面会用默认项目重建。
+		reg = newProjectRegistry()
+	}
+	legacyDefaultID := ""
+	if len(reg.Projects) == 0 {
+		cwd, _ := os.Getwd()
+		absCwd, aerr := core.PAbs(cwd)
+		if aerr != nil {
+			absCwd = core.PClean(cwd)
+		}
+		// 兼容旧配置：优先沿用用户在旧 config.yaml 里显式设置的 workspace_root。
+		var cfgRoot string
+		if oldCfg, _ := boot.LoadConfig(core.PJoin(runtimeDir, "config", "config.yaml")); oldCfg != nil {
+			cfgRoot = oldCfg.WorkspaceRoot
+		}
+		rec, _, eerr := ensureDefaultProject(reg, boot.ResolveWorkspaceRoot(absCwd, cfgRoot), time.Now().Unix())
+		if eerr != nil {
+			return fmt.Errorf("初始化默认项目失败: %w", eerr)
+		}
+		legacyDefaultID = rec.ID
+		if serr := saveRegistry(dataDir, reg); serr != nil {
+			return fmt.Errorf("保存项目注册表失败: %w", serr)
+		}
+	} else if legacy {
+		sorted := append([]projectRecord(nil), reg.Projects...)
+		sortProjects(sorted)
+		legacyDefaultID = sorted[0].ID
+	}
+	if reg.ActiveID == "" && len(reg.Projects) > 0 {
+		sorted := append([]projectRecord(nil), reg.Projects...)
+		sortProjects(sorted)
+		reg.ActiveID = sorted[0].ID
+	}
+	if !legacy {
+		// 跨根迁移：marker 缺失就补迁（即使 config.yaml 已由首次启动生成）。
+		if merr := migrateLegacyData(runtimeDir, dataDir, reg.ActiveID); merr != nil {
+			return fmt.Errorf("迁移旧数据失败: %w", merr)
+		}
+	}
+
+	h.mu.Lock()
+	h.execDir = runtimeDir
+	h.dataDir = dataDir
+	h.registry = reg
+	h.probe = newProbeCache(dataDir)
+	h.legacyLayout = legacy
+	h.legacyDefaultID = legacyDefaultID
+	h.mu.Unlock()
+
+	rec, serr := selectActiveProject(reg)
+	if serr != nil {
+		// 保持可操作：State 仍会列出项目，页面可重新定位；finishStart 记录错误。
+		return serr
+	}
+	_ = saveRegistry(dataDir, reg)
+	return h.launch(launchConfig{
+		runtimeDir:      runtimeDir,
+		dataDir:         dataDir,
+		project:         *rec,
+		legacy:          legacy,
+		legacyDefaultID: legacyDefaultID,
+	})
+}
+
+// launchConfig 是一次宿主装配所需的全部输入（启动与项目切换共用）。
+type launchConfig struct {
+	runtimeDir      string
+	dataDir         string
+	project         projectRecord
+	legacy          bool
+	legacyDefaultID string
+}
+
+// launch 按给定项目装配宿主：全部插件按项目根与项目目录重新拉起。
+// 调用方负责串行化（项目切换持 switchMu），launch 本身不做互斥。
+func (h *Host) launch(lc launchConfig) error {
+	runtimeDir, dataDir := lc.runtimeDir, lc.dataDir
+	dirs := projectPathsFor(dataDir, lc.project, lc.legacy && lc.project.ID == lc.legacyDefaultID)
+	pluginsDir := core.PJoin(runtimeDir, "plugins")
+	writePluginsDir := core.PJoin(dataDir, "plugins")
+	pluginDirs := []string{writePluginsDir, pluginsDir}
+	if err := os.MkdirAll(writePluginsDir, 0o755); err != nil {
+		return fmt.Errorf("创建插件可写目录: %w", err)
+	}
 
 	// 日志默认静默（GUI 无终端）；DSC_LOG=stderr 开屏，DSC_LOG=<路径> 写文件。
 	logOut := io.Discard
@@ -231,31 +355,21 @@ func (h *Host) boot() error {
 		logger.Warn("process job object unavailable, relying on graceful plugin shutdown", "error", err)
 	}
 
-	mainConfigPath := core.PJoin(execDir, "config", "config.yaml")
-	pluginsDir := core.PJoin(execDir, "plugins")
-
+	mainConfigPath := core.PJoin(dataDir, "config", "config.yaml")
 	mainCfg, cfgErr := boot.LoadConfig(mainConfigPath)
 	if cfgErr != nil || mainCfg == nil {
-		// 首次启动：内置运行时只带 config.example.yaml，按模板生成 config.yaml。
-		seeded, seedErr := seedConfigFromExample(execDir, mainConfigPath)
-		if seedErr != nil {
-			logger.Warn("seed config.yaml from example failed", "err", seedErr)
-		} else if seeded {
-			logger.Info("initialized config.yaml from bundled template", "path", mainConfigPath)
-			mainCfg, cfgErr = boot.LoadConfig(mainConfigPath)
-		}
-	}
-	if cfgErr != nil || mainCfg == nil {
-		return fmt.Errorf("内置 DSC 运行目录 %s 不可用：无法读取 config/config.yaml（%v）。正常情况下桌面版自带完整运行时；请重新构建（bun run build）或重新安装", execDir, cfgErr)
+		return fmt.Errorf("数据目录 %s 不可用：无法读取 config/config.yaml（%v）。请检查 %s 是否可写，或设置 DSC_DATA_DIR", dataDir, cfgErr, dataDir)
 	}
 
-	core.WorkspaceRoot = boot.ResolveWorkspaceRoot(absCwd, mainCfg.WorkspaceRoot)
+	// 工作区根随项目切换；必须在创建 Manager / 注入 env 之前设置。
+	core.WorkspaceRoot = lc.project.Path
 
 	mode := strings.TrimSpace(mainCfg.Mode)
 	if mode == "" {
 		mode = core.ModeStandard
 	}
-	presetPath := core.PJoin(execDir, "config", "presets", mode+".yaml")
+	presetsDir := core.PJoin(dataDir, "config", "presets")
+	presetPath := core.PJoin(presetsDir, mode+".yaml")
 	presetCfg, perr := boot.LoadConfig(presetPath)
 	if perr != nil {
 		presetCfg = nil
@@ -268,9 +382,23 @@ func (h *Host) boot() error {
 	}
 	setEnvDefault("PLUGIN_BROKER_CONN_TIMEOUT", "5m")
 
+	// 项目级目录直接覆盖（不能用 setEnvDefault：同一进程内切换项目时旧值会残留）。
+	_ = os.MkdirAll(dirs.Sessions, 0o755)
+	_ = os.MkdirAll(dirs.Temp, 0o755)
+	_ = os.Setenv("DSC_SESSION_DIR", dirs.Sessions)
+	_ = os.Setenv("DSC_MEMORY_DIR", dirs.Memory)
+	_ = os.Setenv("DSC_ATTACHMENT_DIR", dirs.Attachments)
+	_ = os.Setenv("DSC_TEMP_DIR", dirs.Temp)
+	_ = os.Setenv("DSC_SKILLS_DIR", core.PJoin(runtimeDir, "skills"))
+
 	mgr := core.NewManager(&core.ManagerConfig{
 		PluginDir:       pluginsDir,
-		ExecDir:         execDir,
+		WritePluginDir:  writePluginsDir,
+		ExecDir:         runtimeDir,
+		SessionDir:      dirs.Sessions,
+		CronDir:         dirs.Cron,
+		PresetsDir:      presetsDir,
+		ExportDir:       core.PJoin(dataDir, "exports"),
 		Handshake:       core.Handshake,
 		Logger:          logger,
 		PluginLogger:    coreLogger,
@@ -286,7 +414,7 @@ func (h *Host) boot() error {
 		return err
 	}
 
-	opts := boot.AssembleOptions{PluginsDir: "./plugins"}
+	opts := boot.AssembleOptions{PluginDirs: pluginDirs}
 	llmEntries, agentEntry, activeLLMName, err := boot.CollectEntries(mainCfg, opts)
 	if err != nil {
 		return fail(err)
@@ -294,50 +422,40 @@ func (h *Host) boot() error {
 
 	activeLLMEnv := map[string]string{}
 	activeLLMBinary := ""
+	defaultLLMRel := "./plugins/llm-" + activeLLMName + "/llm-" + activeLLMName + boot.ModelExt()
 	for _, e := range llmEntries {
 		if e.Name == activeLLMName {
 			activeLLMEnv = e.Env
 			rel := e.BinaryPath
 			if rel == "" {
-				rel = "./plugins/llm-" + activeLLMName + "/llm-" + activeLLMName + boot.ModelExt()
+				rel = defaultLLMRel
 			}
-			activeLLMBinary = boot.StatBinaryPath(execDir, rel, "./plugins/llm-"+activeLLMName+"/llm-"+activeLLMName+boot.ModelExt())
+			activeLLMBinary = core.NormalizeBinaryPath(boot.FindPluginBinary(pluginDirs, rel))
 			break
 		}
 	}
 	if activeLLMBinary == "" {
-		activeLLMBinary = boot.StatBinaryPath(execDir, "", "./plugins/llm-"+activeLLMName+"/llm-"+activeLLMName+boot.ModelExt())
+		activeLLMBinary = core.NormalizeBinaryPath(boot.FindPluginBinary(pluginDirs, defaultLLMRel))
 	}
-	// config.yaml 的 binary_path 是跨平台模板（Windows 习惯带 .exe），非 Windows 上
-	// 实际二进制没有后缀；与 manager 加载插件时用同一份归一化，别把模板后缀当成缺失。
-	activeLLMBinary = core.NormalizeBinaryPath(activeLLMBinary)
 	if _, serr := os.Stat(activeLLMBinary); serr != nil {
 		return fail(fmt.Errorf("未找到 LLM 插件二进制 %s（provider %q）", activeLLMBinary, activeLLMName))
 	}
 
-	probeWindow, probeAttempts := 0, 0
-	if probeBaseURL := boot.ActiveLLMBaseURL(activeLLMEnv, activeLLMName); probeBaseURL != "" {
-		probeWindow, probeAttempts = boot.ProbeContextWindowWithRetry(probeBaseURL)
-		if probeWindow <= 0 {
-			logger.Warn("context window probe returned nothing; falling back to config/default",
-				"endpoint", boot.EndpointForLog(probeBaseURL), "attempts", probeAttempts)
-		}
-	}
 	configuredWindow := 0
 	if mainCfg.ContextWindow > 0 {
 		configuredWindow = mainCfg.ContextWindow
 	}
-	contextWindow, windowSource, clamped := boot.ResolveContextWindow(configuredWindow, probeWindow, boot.DefaultContextWindow)
-	if clamped {
-		logger.Warn("configured context_window exceeds what the server reports; using the server value",
-			"configured", configuredWindow, "server", probeWindow)
+	probeBaseURL := boot.ActiveLLMBaseURL(activeLLMEnv, activeLLMName)
+	h.mu.Lock()
+	probe := h.probe
+	h.mu.Unlock()
+	if probe == nil {
+		probe = newProbeCache(dataDir)
 	}
+	contextWindow, windowSource := probe.resolve(probeBaseURL, configuredWindow)
 	logger.Info("context window", "window", contextWindow, "source", windowSource)
 
-	merged, err := boot.AssembleMerged(llmEntries, agentEntry, mainCfg, presetCfg, boot.AssembleOptions{
-		ContextWindow: contextWindow,
-		PluginsDir:    "./plugins",
-	})
+	merged, err := boot.AssembleMerged(llmEntries, agentEntry, mainCfg, presetCfg, opts)
 	if err != nil {
 		return fail(err)
 	}
@@ -361,7 +479,7 @@ func (h *Host) boot() error {
 	boot.InjectRuntimeEnv(merged, mode, core.WorkspaceRoot, boot.SandboxPolicyEnv())
 	boot.InjectContextWindow(merged, contextWindow)
 
-	pluginsSnap := pluginsDir + "-backup"
+	pluginsSnap := writePluginsDir + "-backup"
 	loadErr := mgr.LoadFromConfig(merged)
 	if loadErr == nil {
 		grants := make(map[string]map[string]string, len(merged.Plugins))
@@ -396,17 +514,14 @@ func (h *Host) boot() error {
 				if p, _ := boot.LoadConfig(presetPath); p != nil {
 					newPreset = p
 				}
-				merged, err = boot.AssemblePluginSet(newMain, newPreset, boot.AssembleOptions{
-					ContextWindow: contextWindow,
-					PluginsDir:    "./plugins",
-				})
+				merged, err = boot.AssemblePluginSet(newMain, newPreset, opts)
 				if err != nil {
 					return fail(fmt.Errorf("配置自愈后重建插件集失败: %w", err))
 				}
-				if rerr := core.RestorePluginsDir(pluginsSnap, pluginsDir, logger); rerr != nil {
+				if rerr := core.RestorePluginsDir(pluginsSnap, writePluginsDir, logger); rerr != nil {
 					logger.Warn("plugins dir restore skipped (no snapshot?)", "err", rerr)
 				}
-				core.ReportOrphanPlugins(pluginsDir, core.RequiredPluginDirBases(merged), logger)
+				core.ReportOrphanPlugins(writePluginsDir, core.RequiredPluginDirBases(merged), logger)
 				boot.InjectRuntimeEnv(merged, mode, core.WorkspaceRoot, boot.SandboxPolicyEnv())
 				boot.InjectContextWindow(merged, contextWindow)
 				boot.InjectModelName(merged, llmModelName)
@@ -433,7 +548,7 @@ func (h *Host) boot() error {
 	if _, berr := core.BackupGoodFile(presetPath, logger); berr != nil {
 		logger.Warn("failed to backup preset after successful start", "err", berr)
 	}
-	if _, berr := core.BackupPluginsDir(pluginsDir, pluginsSnap, logger); berr != nil {
+	if _, berr := core.BackupPluginsDir(writePluginsDir, pluginsSnap, logger); berr != nil {
 		logger.Warn("failed to snapshot plugins dir", "err", berr)
 	}
 
@@ -455,7 +570,7 @@ func (h *Host) boot() error {
 	if !ok {
 		name := mgr.GetMainAgentName()
 		if name == "" {
-			name = "agent-" + boot.DiscoverFirstAgentPlugin("./plugins")
+			name = "agent-" + boot.DiscoverFirstAgentPluginIn(pluginDirs)
 		}
 		return fail(fmt.Errorf("agent %s 未找到（插件加载后不可用）", name))
 	}
@@ -465,9 +580,23 @@ func (h *Host) boot() error {
 	}
 	h.registerCompletionEvents(mgr)
 
+	// 恢复该项目上次会话；失效则回落到项目默认会话。
 	sid := mgr.DefaultSessionID()
+	if last := strings.TrimSpace(lc.project.LastSession); last != "" && last != sid {
+		if _, serr := os.Stat(core.PJoin(dirs.Sessions, last+".jsonl")); serr == nil {
+			if serr := agent.SwitchSession(h.ctx, last); serr != nil {
+				logger.Warn("恢复上次会话失败，回落到默认会话", "session", last, "error", serr)
+			} else {
+				sid = last
+			}
+		}
+	}
+
 	h.mu.Lock()
-	h.execDir = execDir
+	h.execDir = runtimeDir
+	h.dataDir = dataDir
+	h.configPath = mainConfigPath
+	h.projectID = lc.project.ID
 	h.workspaceRoot = core.WorkspaceRoot
 	h.mode = mode
 	h.llmModel = llmModelName

@@ -33,15 +33,25 @@ type Host struct {
 
 	mu sync.Mutex
 
-	execDir        string
-	workspaceRoot  string
-	mode           string
-	llmModel       string
-	contextWindow  int
-	historyLimit   int // 配置文件里的 history_injection（负值不注入、0 默认、N 条）
-	historyShows   int
-	supportsImages bool
-	plan           bool
+	execDir         string
+	dataDir         string
+	configPath      string
+	projectID       string
+	registry        *projectRegistry
+	probe           *probeCache
+	legacyLayout    bool
+	legacyDefaultID string
+	switching       bool
+	switchMu        sync.Mutex
+	regMu           sync.Mutex
+	workspaceRoot   string
+	mode            string
+	llmModel        string
+	contextWindow   int
+	historyLimit    int // 配置文件里的 history_injection（负值不注入、0 默认、N 条）
+	historyShows    int
+	supportsImages  bool
+	plan            bool
 
 	mgr    *core.Manager
 	agent  core.Agent
@@ -218,7 +228,11 @@ func (h *Host) State() HostState {
 	}
 	mgr := h.mgr
 	sid := h.sessionID
+	switching := h.switching
 	h.mu.Unlock()
+
+	st.Switching = switching
+	st.Projects, st.ActiveProjectID = h.projectsSnapshot()
 
 	if mgr == nil {
 		return st
@@ -259,14 +273,14 @@ func (h *Host) State() HostState {
 // History 返回当前会话可显示的历史回放条目（直接读会话存档派生）。
 func (h *Host) History() HistoryDto {
 	h.mu.Lock()
-	execDir := h.execDir
+	mgr := h.mgr
 	sid := h.sessionID
 	h.mu.Unlock()
-	if execDir == "" || sid == "" {
+	if mgr == nil || sid == "" {
 		return HistoryDto{}
 	}
 	var out HistoryDto
-	st, err := session.NewStore(session.Dir(execDir))
+	st, err := session.NewStore(mgr.SessionDir())
 	if err != nil {
 		return out
 	}
@@ -519,6 +533,7 @@ func (h *Host) SwitchSession(id string) error {
 	h.usedTokens = mgr.ContextTokens(id)
 	h.todoArgs = ""
 	h.mu.Unlock()
+	h.rememberSession(id)
 	h.emitStateEvent()
 	return nil
 }
@@ -569,11 +584,11 @@ func (h *Host) SetMode(mode string) error {
 	}
 	h.mu.Lock()
 	h.mode = mode
-	execDir := h.execDir
+	configPath := h.configPath
 	h.mu.Unlock()
 	h.emitStateEvent()
-	if execDir != "" {
-		if err := core.UpdateMode(mode, core.PJoin(execDir, "config", "config.yaml")); err != nil {
+	if configPath != "" {
+		if err := core.UpdateMode(mode, configPath); err != nil {
 			return fmt.Errorf("保存配置失败: %w", err)
 		}
 	}

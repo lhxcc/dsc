@@ -54,6 +54,19 @@ func newProjectRegistry() *projectRegistry {
 	return &projectRegistry{Version: projectsVersion}
 }
 
+// projectDto 把持久化记录投影为页面 DTO（Available 实时判定，不落盘）。
+func projectDto(rec projectRecord, activeID string) ProjectDto {
+	return ProjectDto{
+		ID:           rec.ID,
+		Path:         rec.Path,
+		Name:         rec.Name,
+		Pinned:       rec.Pinned,
+		LastOpenedAt: rec.LastOpenedAt,
+		Current:      rec.ID == activeID,
+		Available:    projectDirAvailable(rec),
+	}
+}
+
 // projectDirs 返回项目的数据目录集合。
 func projectDirs(dataDir string, rec projectRecord) projectPaths {
 	base := core.PJoin(dataDir, "projects", rec.ID)

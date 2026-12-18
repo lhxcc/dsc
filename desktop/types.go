@@ -22,6 +22,9 @@ type HostState struct {
 	UsedTokens      int          `json:"usedTokens"`
 	SessionID       string       `json:"sessionId"`
 	Sessions        []SessionDto `json:"sessions"`
+	ActiveProjectID string       `json:"activeProjectId"`
+	Projects        []ProjectDto `json:"projects"`
+	Switching       bool         `json:"switching"`
 	Modes           []ModeDto    `json:"modes"`
 	Sandbox         string       `json:"sandbox"`
 	Approval        string       `json:"approval"`
@@ -40,6 +43,18 @@ type SessionDto struct {
 	Events  int    `json:"events"`
 	Preview string `json:"preview,omitempty"`
 	Current bool   `json:"current"`
+}
+
+// ProjectDto 是一个项目的展示快照。Available 实时反映 Path 是否仍是可用目录，
+// 失效项目在页面上提供「重新定位 / 移除」而不是静默消失。
+type ProjectDto struct {
+	ID           string `json:"id"`
+	Path         string `json:"path"`
+	Name         string `json:"name"`
+	Pinned       bool   `json:"pinned"`
+	LastOpenedAt int64  `json:"lastOpenedAt"`
+	Current      bool   `json:"current"`
+	Available    bool   `json:"available"`
 }
 
 // ModeDto 是一个可切换的工作模式（preset）及其中文提示。
