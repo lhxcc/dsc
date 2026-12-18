@@ -718,7 +718,7 @@ func (m *Manager) loadLLMEntryLocked(entry PluginEntry) (LLMProvider, error) {
 		}
 		binaryPath = fmt.Sprintf("./plugins/%s/%s%s", entry.Name, entry.Name, ext)
 	}
-	binaryPath = normalizeBinaryPath(binaryPath)
+	binaryPath = NormalizeBinaryPath(binaryPath)
 
 	name := entry.Name
 	// 校驗插件目錄命名規範
@@ -1826,11 +1826,15 @@ func (s *toolProxyServer) ListContext(ctx context.Context, req *proto.ListContex
 	return s.client.ListContext(ctx, req)
 }
 
-// normalizeBinaryPath 跨平台處理二進制路徑
+// NormalizeBinaryPath 跨平台處理二進制路徑
 // 統一將路徑中的「\」轉換為「/」
 // Windows 系統：確保有 .exe 後綴
 // 非 Windows 系統：移除 .exe 後綴
-func normalizeBinaryPath(path string) string {
+//
+// 配置模板（config.example.yaml）按 Windows 习惯声明二进制路径，各平台加载插件
+// 前都须经此处归一；桌面宿主在启动期预检 LLM 二进制时也复用同一份规则，避免把
+// 模板里的 .exe 当成真实缺失。
+func NormalizeBinaryPath(path string) string {
 	// 統一將反斜槓轉換為正斜槓
 	path = strings.ReplaceAll(path, `\\`, "/")
 	path = strings.ReplaceAll(path, "\\", "/")
@@ -2158,7 +2162,7 @@ func (m *Manager) loadAgentAndGetBroker(entry PluginEntry) (*plugin.GRPCBroker, 
 	m.trackStateLocked(entry.Name, "agent")
 
 	// 跨平台處理二進制路徑
-	binaryPath := normalizeBinaryPath(entry.BinaryPath)
+	binaryPath := NormalizeBinaryPath(entry.BinaryPath)
 
 	// 校驗插件目錄命名規範
 	dirName := getPluginDirectoryName(binaryPath)
@@ -2579,7 +2583,7 @@ func (m *Manager) loadPluginWithBroker(entry PluginEntry, broker *plugin.GRPCBro
 		// 根據插件名稱生成二進制路徑：./plugins/<name>/<name>.exe
 		binaryPath = fmt.Sprintf("./plugins/%s/%s%s", entry.Name, entry.Name, ext)
 	}
-	binaryPath = normalizeBinaryPath(binaryPath)
+	binaryPath = NormalizeBinaryPath(binaryPath)
 
 	// 校驗插件目錄命名規範
 	dirName := getPluginDirectoryName(binaryPath)

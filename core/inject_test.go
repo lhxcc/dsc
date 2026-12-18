@@ -132,7 +132,7 @@ func TestPersistInjectionNormalizesBinaryPath(t *testing.T) {
 	data, _ = os.ReadFile(cfgPath)
 	content = string(data)
 	// YAML 对含冒号的路径值会加引号，这里只断言 normalizeBinaryPath 后的路径本身出现
-	wantOutside := normalizeBinaryPath(filepath.Clean(outside))
+	wantOutside := NormalizeBinaryPath(filepath.Clean(outside))
 	if !strings.Contains(content, wantOutside) {
 		t.Fatalf("outside-root absolute path should be kept (normalized):\n%s", content)
 	}

@@ -205,10 +205,10 @@ func (m *Manager) portableBinaryPath(bin string) string {
 	if filepath.IsAbs(clean) {
 		if rel, err := PRel(root, clean); err == nil &&
 			rel != ".." && !strings.HasPrefix(rel, "../") {
-			return normalizeBinaryPath("./" + PJoin("plugins", rel))
+			return NormalizeBinaryPath("./" + PJoin("plugins", rel))
 		}
 	}
-	return normalizeBinaryPath(clean)
+	return NormalizeBinaryPath(clean)
 }
 
 // pluginEntryFromConfigLocked 读取 config.yaml 中指定插件的条目（同名首条）。

@@ -308,6 +308,9 @@ func (h *Host) boot() error {
 	if activeLLMBinary == "" {
 		activeLLMBinary = boot.StatBinaryPath(execDir, "", "./plugins/llm-"+activeLLMName+"/llm-"+activeLLMName+boot.ModelExt())
 	}
+	// config.yaml 的 binary_path 是跨平台模板（Windows 习惯带 .exe），非 Windows 上
+	// 实际二进制没有后缀；与 manager 加载插件时用同一份归一化，别把模板后缀当成缺失。
+	activeLLMBinary = core.NormalizeBinaryPath(activeLLMBinary)
 	if _, serr := os.Stat(activeLLMBinary); serr != nil {
 		return fail(fmt.Errorf("未找到 LLM 插件二进制 %s（provider %q）", activeLLMBinary, activeLLMName))
 	}
