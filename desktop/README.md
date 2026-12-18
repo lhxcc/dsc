@@ -48,7 +48,7 @@ desktop/
 | Windows | `%APPDATA%\DSC-Desktop`（缺失时 `%LOCALAPPDATA%`） |
 | Linux/BSD | `$XDG_DATA_HOME/dsc-desktop`，否则 `~/.local/share/dsc-desktop` |
 
-数据目录布局：`config/`（config.yaml、presets、自愈备份）、`projects.json`（项目注册表）、`projects/<项目ID>/`（该项目的 sessions/memory/attachments/temp/cron）、`plugins/`（用户安装/升级的插件）、`exports/`、`probe-cache.json`（上下文窗口探测缓存）。首次启动会把旧版本写在 bundle 内的 config/sessions 等数据迁移过来，完成依据是 `.migrated-from-bundle` 标记；迁移不覆盖已存在的文件。设置 `DSC_HOME` 但未设置 `DSC_DATA_DIR` 时进入 **legacy 布局**：不迁移、默认项目直接复用 `DSC_HOME` 下的原目录，保证与 TUI 共用时数据不被搬走。
+数据目录布局：`config/`（config.yaml、presets、自愈备份）、`projects.json`（项目注册表）、`projects/<项目ID>/`（该项目的 sessions/memory/attachments/temp/cron）、`plugins/`（用户安装/升级的插件）、`exports/`、`probe-cache.json`（上下文窗口探测缓存）。首次启动会把旧版本写在 bundle 内的 config/sessions 等数据迁移过来（**先迁移、再用模板补缺**，避免模板先占住 `config.yaml` 导致用户配置迁不过来），完成依据是 `.migrated-from-bundle` 标记；迁移不覆盖已存在的文件。设置 `DSC_HOME` 但未设置 `DSC_DATA_DIR` 时进入 **legacy 布局**：不迁移、默认项目直接复用 `DSC_HOME` 下的原目录，保证与 TUI 共用时数据不被搬走。
 
 插件目录是可写覆盖层：加载时按「数据目录 `plugins/` 优先 → 随包 `plugins/` 回退」解析，`install_dsc_plugin`/`upgrade_dsc_plugin`/`uninstall_dsc_plugin` 只写数据目录；升级随包自带的插件时会先复制到数据目录再替换，随包目录保持不变。因此安装插件不再破坏 `.app` 签名，覆盖安装也不会丢插件。
 
@@ -58,6 +58,8 @@ desktop/
 
 - **切换 = 重建宿主运行时**：`DSC_WORKSPACE_ROOT` 等环境变量在插件 spawn 时快照，因此切换项目会先停止旧的插件子进程，再按新项目重新装配（工作区根、会话/记忆/附件/临时/定时目录、沙箱边界都随之切换）。回合进行中或后台/定时任务运行时拒绝切换，避免静默中断。
 - **切换失败不改配置**：`config/config.yaml` 是全局用户资产，项目切换只重建运行时。目标项目的插件加载失败时切换整体回滚到原项目并显示原因，配置文件一字不动；「配置自愈」（把无法解析的配置还原成最近正常备份）只发生在冷启动，且只在配置解析失败时触发——插件自身启动失败不属配置损坏，不会被回退成旧配置。
+- **切换视为「继续会话」**：切换必然重建插件进程，历史只能从会话存档恢复。因此 `history_injection` 的负值（= 不注入恢复历史）**只在冷启动生效**，切换项目时按 0（不限制）处理，切回旧项目后模型能看到上次的完整对话；`N > 0` 的显式条数限制仍然保留。会话文件本身不受该设置影响，页面始终能回放完整历史。
+- **项目目录一次建全**：`sessions`、`memory`、`attachments`、`temp`、`cron` 在装配时全部创建，避免记忆/附件插件因目录不存在而读到空数据。
 - **两阶段与回滚**：切换前先校验目标目录并按目标配置装配；提交阶段失败会用原项目重新拉起。回滚也失败时进入“需要重启”错误态。
 - **项目级隔离**：会话按 `projects/<ID>/sessions` 隔离（默认会话 id 仍由项目路径派生）；记忆、附件、临时目录、定时任务同样按项目分开；审批授权记账随新 Manager 清零，不跨项目继承。
 - **失效与重定位**：项目目录被改名/移动后，启动时会自动回落到第一个可用项目；失效项目在列表中标「路径不存在」，可用「重新定位」换到新目录（保留项目 ID 与历史会话）。

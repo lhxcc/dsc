@@ -13,6 +13,7 @@ import (
 	"dsc/core"
 	"dsc/cron"
 	"dsc/jobs"
+	"dsc/session"
 
 	"github.com/hashicorp/go-hclog"
 )
@@ -236,9 +237,6 @@ func (h *Host) boot() error {
 	if err != nil {
 		return err
 	}
-	if err := seedDataConfig(runtimeDir, dataDir); err != nil {
-		return fmt.Errorf("初始化数据目录失败: %w", err)
-	}
 
 	reg, regErr := loadRegistry(dataDir)
 	if regErr != nil {
@@ -247,17 +245,12 @@ func (h *Host) boot() error {
 	}
 	legacyDefaultID := ""
 	if len(reg.Projects) == 0 {
-		cwd, _ := os.Getwd()
-		absCwd, aerr := core.PAbs(cwd)
-		if aerr != nil {
-			absCwd = core.PClean(cwd)
-		}
 		// 兼容旧配置：优先沿用用户在旧 config.yaml 里显式设置的 workspace_root。
 		var cfgRoot string
 		if oldCfg, _ := boot.LoadConfig(core.PJoin(runtimeDir, "config", "config.yaml")); oldCfg != nil {
 			cfgRoot = oldCfg.WorkspaceRoot
 		}
-		rec, _, eerr := ensureDefaultProject(reg, boot.ResolveWorkspaceRoot(absCwd, cfgRoot), time.Now().Unix())
+		rec, _, eerr := ensureDefaultProject(reg, boot.ResolveWorkspaceRoot(defaultProjectRoot(), cfgRoot), time.Now().Unix())
 		if eerr != nil {
 			return fmt.Errorf("初始化默认项目失败: %w", eerr)
 		}
@@ -280,6 +273,11 @@ func (h *Host) boot() error {
 		if merr := migrateLegacyData(runtimeDir, dataDir, reg.ActiveID); merr != nil {
 			return fmt.Errorf("迁移旧数据失败: %w", merr)
 		}
+	}
+	// 迁移之后再补模板：迁移会把旧 bundle 的 config.yaml 与 presets 落位，若先 seed，
+	// 数据目录的 config.yaml 会被模板占住，迁移因「目标已存在」跳过，用户配置就丢了。
+	if err := seedDataConfig(runtimeDir, dataDir); err != nil {
+		return fmt.Errorf("初始化数据目录失败: %w", err)
 	}
 
 	h.mu.Lock()
@@ -307,6 +305,34 @@ func (h *Host) boot() error {
 	})
 }
 
+// defaultProjectRoot 返回注册表为空时的默认项目根（当前工作目录）。
+// 从访达/LaunchServices 启动的 GUI 进程 cwd 往往是文件系统根（macOS 为 "/"），
+// 那不是一个可用的工作区：拿它建默认项目会多出一个根目录项目，切换过去还会把
+// 沙箱边界放到整个磁盘。此时回退到用户主目录。
+func defaultProjectRoot() string {
+	cwd, _ := os.Getwd()
+	abs, err := core.PAbs(cwd)
+	if err != nil {
+		abs = core.PClean(cwd)
+	}
+	return projectRootOrHome(abs)
+}
+
+// projectRootOrHome 在 abs 是文件系统根时返回用户主目录，否则原样返回。
+// 拆成纯函数便于测试（不依赖启动目录）。
+func projectRootOrHome(abs string) string {
+	if abs == "" {
+		abs = "."
+	}
+	if abs == "." || core.PDir(abs) != abs {
+		return abs
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return core.PClean(home)
+	}
+	return abs
+}
+
 // launchConfig 是一次宿主装配所需的全部输入（启动与项目切换共用）。
 type launchConfig struct {
 	runtimeDir      string
@@ -317,6 +343,20 @@ type launchConfig struct {
 	// healConfig 允许在 config.yaml 无法解析时用最近正常备份自愈。只在冷启动
 	// 置真：项目切换是运行期动作，失败应原样回滚，绝不能改写用户的配置。
 	healConfig bool
+	// continueSession 表示本次装配是「继续上次会话」（项目切换），而不是冷启动。
+	// 它会让 history_injection 的负值失效：切换必然重建进程，历史只能从存档恢复，
+	// 再按「不注入恢复历史」处理等于把用户刚聊完的上下文整段丢掉。
+	continueSession bool
+}
+
+// effectiveHistoryInjection 计算实际生效的恢复历史注入条数。
+// 冷启动沿用配置（-1 = 不注入恢复历史）；项目切换视为继续会话，负值按 0（不限制）
+// 处理，N>0 的显式条数限制保持不变。
+func effectiveHistoryInjection(configured int, continuation bool) int {
+	if continuation && configured < 0 {
+		return 0
+	}
+	return configured
 }
 
 // launch 按给定项目装配宿主：全部插件按项目根与项目目录重新拉起。
@@ -390,14 +430,21 @@ func (h *Host) launch(lc launchConfig) error {
 	}
 
 	histInj, hasHist := boot.HistoryInjectionCount(mainCfg)
+	histInj = effectiveHistoryInjection(histInj, lc.continueSession)
 	if hasHist {
 		_ = os.Setenv("DSC_HISTORY_INJECTION", strconv.Itoa(histInj))
 	}
+	logger.Info("history injection", "limit", histInj, "continuation", lc.continueSession, "configured", hasHist)
 	setEnvDefault("PLUGIN_BROKER_CONN_TIMEOUT", "5m")
 
 	// 项目级目录直接覆盖（不能用 setEnvDefault：同一进程内切换项目时旧值会残留）。
-	_ = os.MkdirAll(dirs.Sessions, 0o755)
-	_ = os.MkdirAll(dirs.Temp, 0o755)
+	// 五个目录都要先建出来：记忆/附件插件在目录不存在时读路径会静默返回空，
+	// 表现就是「切回项目后记忆全没了」。
+	for _, dir := range []string{dirs.Sessions, dirs.Memory, dirs.Attachments, dirs.Temp, dirs.Cron, core.PJoin(dataDir, "exports")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("创建项目目录 %s: %w", dir, err)
+		}
+	}
 	_ = os.Setenv("DSC_SESSION_DIR", dirs.Sessions)
 	_ = os.Setenv("DSC_MEMORY_DIR", dirs.Memory)
 	_ = os.Setenv("DSC_ATTACHMENT_DIR", dirs.Attachments)
@@ -565,6 +612,12 @@ func (h *Host) launch(lc launchConfig) error {
 		}
 	}
 
+	// 恢复会话历史时把上次成功请求的用量读数种回去：否则切回项目后页面一直显示
+	// 0 / 窗口，看起来像「记忆全丢」，压缩压力也会退回全量派生估算。
+	if seed := restoredUsageTokens(dirs.Sessions, sid); seed > 0 {
+		mgr.SeedContextUsage(sid, seed)
+	}
+
 	h.mu.Lock()
 	h.execDir = runtimeDir
 	h.dataDir = dataDir
@@ -593,6 +646,34 @@ func (h *Host) launch(lc launchConfig) error {
 	h.todoArgs = ""
 	h.mu.Unlock()
 	return nil
+}
+
+// restoredUsageTokens 从会话日志里取上次成功请求的 prompt 侧用量，供恢复会话时
+// 预置「已用」读数（取不到返回 0）。与 core 的 LoadHistoryReplay 同一口径：
+// 实测优先，其次当时的表面估算。
+func restoredUsageTokens(sessionsDir, sid string) int {
+	if sessionsDir == "" || sid == "" {
+		return 0
+	}
+	st, err := session.NewStore(sessionsDir)
+	if err != nil {
+		return 0
+	}
+	sess, err := st.Load(sid)
+	if err != nil || sess == nil {
+		return 0
+	}
+	a, ok := session.LastUsageAnchor(sess)
+	if !ok {
+		return 0
+	}
+	if a.PromptTokens > 0 {
+		return a.PromptTokens
+	}
+	if a.SentEstimate > 0 {
+		return a.SentEstimate
+	}
+	return 0
 }
 
 // injectProjectEnv 把项目身份传给所有插件进程：dsc-system 的项目上下文驻留据此

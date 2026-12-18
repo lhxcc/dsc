@@ -356,8 +356,10 @@ func (h *Host) relaunch(prev *projectRecord, next projectRecord, runtimeDir, dat
 		project:         next,
 		legacy:          legacy,
 		legacyDefaultID: legacyDefaultID,
-		// 切换是运行期动作：失败原样回滚，绝不动用户配置（healConfig=false）。
-		healConfig: false,
+		// 切换是运行期动作：失败原样回滚，绝不动用户配置（healConfig=false）；
+		// 同时按「继续会话」处理，让 history_injection=-1 不吞掉刚聊完的上下文。
+		healConfig:      false,
+		continueSession: true,
 	})
 	if err == nil {
 		return nil
@@ -376,6 +378,7 @@ func (h *Host) relaunch(prev *projectRecord, next projectRecord, runtimeDir, dat
 		legacy:          legacy,
 		legacyDefaultID: legacyDefaultID,
 		healConfig:      false,
+		continueSession: true,
 	}); rerr != nil {
 		return fmt.Errorf("切换失败（%v），回滚原项目也失败（%v），请重启应用", err, rerr)
 	}

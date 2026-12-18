@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"runtime"
 	"testing"
 
 	"dsc/core"
@@ -62,5 +63,51 @@ func TestResolveHomeDirFromMissing(t *testing.T) {
 	got := resolveHomeDirFrom(exeDir, core.PJoin(t.TempDir(), "elsewhere"))
 	if got != core.PClean(exeDir) {
 		t.Fatalf("无可用运行目录时应回退可执行文件目录 %s，实际 %s", exeDir, got)
+	}
+}
+
+// TestProjectRootOrHome 校验默认项目根：普通路径原样返回；文件系统根（访达启动时
+// 的 cwd）回退用户主目录，避免生成一个根目录项目、把沙箱边界放到整个磁盘。
+func TestProjectRootOrHome(t *testing.T) {
+	dir := t.TempDir()
+	if got := projectRootOrHome(dir); got != core.PClean(dir) {
+		t.Fatalf("普通目录不应改写, got %s", got)
+	}
+	root := "/"
+	if runtime.GOOS == "windows" {
+		root = "C:/"
+	}
+	got := projectRootOrHome(root)
+	if core.PDir(got) == got {
+		t.Fatalf("文件系统根应回退到非根目录, got %s", got)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("无法定位用户主目录")
+	}
+	if got != core.PClean(home) {
+		t.Fatalf("应回退用户主目录 %s, got %s", home, got)
+	}
+}
+
+// TestEffectiveHistoryInjection 校验切换项目按「继续会话」处理：
+// 负值（不注入恢复历史）失效、0 与 N>0 原样保留；冷启动不改配置语义。
+func TestEffectiveHistoryInjection(t *testing.T) {
+	cases := []struct {
+		configured   int
+		continuation bool
+		want         int
+	}{
+		{-1, false, -1},
+		{-1, true, 0},
+		{0, true, 0},
+		{0, false, 0},
+		{50, true, 50},
+		{50, false, 50},
+	}
+	for _, c := range cases {
+		if got := effectiveHistoryInjection(c.configured, c.continuation); got != c.want {
+			t.Fatalf("effectiveHistoryInjection(%d,%v)=%d want %d", c.configured, c.continuation, got, c.want)
+		}
 	}
 }
