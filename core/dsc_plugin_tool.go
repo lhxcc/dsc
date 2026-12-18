@@ -38,8 +38,14 @@ func binExt() string {
 // execName 按约定插件可执行文件名 = 目录基名 + 平台后缀。例如 <目录基名>.exe。
 func (m *Manager) execName(dirBase string) string { return dirBase + binExt() }
 
-// pluginsRoot 返回插件根目录（ExecDir/plugins）。
-func (m *Manager) pluginsRoot() string { return PJoin(m.config.ExecDir, "plugins") }
+// pluginsRoot 返回插件写根：安装/升级/卸载都作用于这里。WritePluginDir 非空时
+// 用它（桌面端 app data），否则回退 ExecDir/plugins（TUI 行为不变）。
+func (m *Manager) pluginsRoot() string {
+	if m.config != nil && m.config.WritePluginDir != "" {
+		return m.config.WritePluginDir
+	}
+	return PJoin(m.config.ExecDir, "plugins")
+}
 
 // backupConfig 在改动前把 config.yaml 备份到 config.yaml.<毫秒时间戳>.bak，返回备份路径。
 //
@@ -152,12 +158,16 @@ func (t *installDscPluginTool) install(ctx context.Context, ptype, name, source 
 	dirBase := name
 	pluginRoot := PJoin(t.m.pluginsRoot(), dirBase)
 
-	// 重复安装同名插件直接拒绝：覆盖正在使用的目录等于静默替换（失败时还会把
-	// 原有安装一起删掉），替换应走 upgrade_dsc_plugin，重装应先 uninstall。
-	if _, statErr := os.Stat(pluginRoot); statErr == nil {
-		return fmt.Errorf("%s is already installed at %s: use upgrade_dsc_plugin to replace it, or uninstall it first", dirBase, pluginRoot)
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("stat %s: %w", pluginRoot, statErr)
+	// 重复安装同名插件直接拒绝：任何搜索根（可写根或随包根）已有该名字都算已安装。
+	// 覆盖正在使用的目录等于静默替换（失败时还会把原有安装一起删掉），替换应走
+	// upgrade_dsc_plugin，重装应先 uninstall。
+	for _, root := range t.m.pluginSearchDirs() {
+		existing := PJoin(root, dirBase)
+		if _, statErr := os.Stat(existing); statErr == nil {
+			return fmt.Errorf("%s is already installed at %s: use upgrade_dsc_plugin to replace it, or uninstall it first", dirBase, existing)
+		} else if !os.IsNotExist(statErr) {
+			return fmt.Errorf("stat %s: %w", existing, statErr)
+		}
 	}
 
 	// 拷贝来源到约定目录
@@ -439,58 +449,84 @@ func pluginBinaryStemValid(dir, stem string) bool {
 	return false
 }
 
-// diskPluginBinary 在插件目录内查找首个符合命名约定的可执行文件路径；无则返回空串。
-// 返回的路径统一用正斜杆（filepath.ToSlash），避免 Windows 反斜杆误导模型——
-// 宿主 SHELL 是标准 POSIX，内置工具结果一律以正斜杆对外。
-func (m *Manager) diskPluginBinary(name string) string {
-	dir := PJoin(m.pluginsRoot(), name)
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return ""
+// ensureWritablePluginDir 返回 name 在插件写根下的目录；若它只存在于随包根，
+// 先把整份目录复制到写根再返回（升级只读目录会失败，且随包根应保持原样）。
+func (m *Manager) ensureWritablePluginDir(name string) (string, error) {
+	target := PJoin(m.pluginsRoot(), name)
+	if st, err := os.Stat(target); err == nil && st.IsDir() {
+		return target, nil
 	}
-	for _, e := range ents {
-		if e.IsDir() {
+	for _, root := range m.pluginSearchDirs() {
+		src := PJoin(root, name)
+		st, err := os.Stat(src)
+		if err != nil || !st.IsDir() {
 			continue
 		}
-		fn := e.Name()
-		if runtime.GOOS == "windows" {
-			if !strings.EqualFold(filepath.Ext(fn), ".exe") {
-				continue
-			}
-		} else {
-			fi, err := e.Info()
-			if err != nil || fi.Mode().Perm()&0111 == 0 {
-				continue
-			}
+		if err := copyDir(src, target); err != nil {
+			return "", fmt.Errorf("复制插件目录到可写根失败: %w", err)
 		}
-		stem := strings.TrimSuffix(fn, binExt())
-		if pluginBinaryStemValid(name, stem) {
-			return PJoin(dir, fn)
+		return target, nil
+	}
+	return "", fmt.Errorf("插件目录 %s 不存在（请先用 install_dsc_plugin 安装）", target)
+}
+
+// diskPluginBinary 在插件目录内查找首个符合命名约定的可执行文件路径；无则返回空串。
+// 按搜索顺序（可写根优先）逐个根查找，返回的路径统一用正斜杆。
+func (m *Manager) diskPluginBinary(name string) string {
+	for _, root := range m.pluginSearchDirs() {
+		dir := PJoin(root, name)
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range ents {
+			if e.IsDir() {
+				continue
+			}
+			fn := e.Name()
+			if runtime.GOOS == "windows" {
+				if !strings.EqualFold(filepath.Ext(fn), ".exe") {
+					continue
+				}
+			} else {
+				fi, err := e.Info()
+				if err != nil || fi.Mode().Perm()&0111 == 0 {
+					continue
+				}
+			}
+			stem := strings.TrimSuffix(fn, binExt())
+			if pluginBinaryStemValid(name, stem) {
+				return PJoin(dir, fn)
+			}
 		}
 	}
 	return ""
 }
 
-// listPluginDiskNames 扫描 pluginsRoot 下的目录名，仅将「目录内存在合规执行文件」的
-// 目录计为孤儿/未配候选——校验文件名称，而非仅凭目录名。
+// listPluginDiskNames 合并扫描所有插件根下的目录名（可写根优先、同名去重），
+// 仅将「目录内存在合规执行文件」的目录计为孤儿/未配候选。
 func (m *Manager) listPluginDiskNames() []string {
-	ents, err := os.ReadDir(m.pluginsRoot())
-	if err != nil {
-		return nil
-	}
+	seen := map[string]bool{}
 	var out []string
-	for _, e := range ents {
-		if !e.IsDir() {
+	for _, root := range m.pluginSearchDirs() {
+		ents, err := os.ReadDir(root)
+		if err != nil {
 			continue
 		}
-		name := e.Name()
-		if !dscPluginNameRe.MatchString(name) {
-			continue
+		for _, e := range ents {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if seen[name] || !dscPluginNameRe.MatchString(name) {
+				continue
+			}
+			if m.diskPluginBinary(name) == "" {
+				continue
+			}
+			seen[name] = true
+			out = append(out, name)
 		}
-		if m.diskPluginBinary(name) == "" {
-			continue
-		}
-		out = append(out, name)
 	}
 	return out
 }
@@ -605,10 +641,9 @@ func (t *upgradeDscPluginTool) upgrade(name, versionStr, source string) (map[str
 	if !dscPluginNameRe.MatchString(name) || name == "" || name == "." || name == ".." {
 		return nil, fmt.Errorf("invalid name %q: use [A-Za-z0-9_-] only", name)
 	}
-	pluginDir := PJoin(t.m.pluginsRoot(), name)
-	st, err := os.Stat(pluginDir)
-	if err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("插件目录 %s 不存在（请先用 install_dsc_plugin 安装）", pluginDir)
+	pluginDir, err := t.m.ensureWritablePluginDir(name)
+	if err != nil {
+		return nil, err
 	}
 
 	ext := binExt()

@@ -539,6 +539,40 @@ func StatBinaryPath(execDir, cfgPath string, defaultRel string) string {
 	return p
 }
 
+// FindPluginBinary 按搜索顺序（可写根优先、随包根回退）解析相对插件二进制路径
+// （形如 ./plugins/<dir>/<bin>），返回首个存在文件的绝对路径；都不存在时回退最后一个
+// 根下的路径，供调用方在错误信息中展示“预期位置”。绝对路径原样返回。
+func FindPluginBinary(dirs []string, rel string) string {
+	slash := strings.ReplaceAll(rel, `\\`, "/")
+	slash = strings.ReplaceAll(slash, "\\", "/")
+	if slash == "" {
+		return rel
+	}
+	if strings.HasPrefix(slash, "/") || (len(slash) >= 2 && slash[1] == ':') {
+		return rel // 已是绝对路径（Unix / Windows 盘符）
+	}
+	p := core.PClean(strings.TrimPrefix(strings.TrimPrefix(slash, "./"), "/"))
+	p = strings.TrimPrefix(p, "plugins/")
+	if p == "" {
+		return rel
+	}
+	lastRoot := ""
+	for _, root := range dirs {
+		if root == "" {
+			continue
+		}
+		lastRoot = root
+		cand := core.PJoin(root, p)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand
+		}
+	}
+	if lastRoot != "" {
+		return core.PJoin(lastRoot, p)
+	}
+	return rel
+}
+
 // LoadBinaryPath 返回用於傳遞給插件管理器的路徑（通常是配置文件中的相對路徑或默認相對路徑）。
 func LoadBinaryPath(cfgPath string, defaultRel string) string {
 	if cfgPath != "" {

@@ -16,52 +16,14 @@ import (
 // 对齐 AGENTS.md §8：宿主核心不得硬编码插件名——发现机制是目录名驱动的，
 // 不预设具体 provider。
 func DiscoverFirstLLMPlugin(pluginsDir string) string {
-	entries, err := os.ReadDir(pluginsDir)
-	if err != nil {
-		return ""
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "llm-") {
-			continue
-		}
-		names = append(names, strings.TrimPrefix(name, "llm-"))
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	sort.Strings(names)
-	return names[0]
+	return discoverFirstPluginIn([]string{pluginsDir}, "llm-")
 }
 
 // DiscoverFirstAgentPlugin 扫描给定 plugins 目录，按名升序返回首个 agent-* 目录的
 // agent 名（如 "react-loop"）。无任何 agent-* 目录返回空串。
 // 与 DiscoverFirstLLMPlugin 同款发现机制，对齐 AGENTS.md §8。
 func DiscoverFirstAgentPlugin(pluginsDir string) string {
-	entries, err := os.ReadDir(pluginsDir)
-	if err != nil {
-		return ""
-	}
-	var names []string
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "agent-") {
-			continue
-		}
-		names = append(names, strings.TrimPrefix(name, "agent-"))
-	}
-	if len(names) == 0 {
-		return ""
-	}
-	sort.Strings(names)
-	return names[0]
+	return discoverFirstPluginIn([]string{pluginsDir}, "agent-")
 }
 
 // AssembleOptions 是合并配置时的上下文参数。
@@ -70,6 +32,9 @@ type AssembleOptions struct {
 	ContextWindow int
 	// PluginsDir 发现 agent-* / llm-* 目录时扫描的目录（通常 "./plugins" 或 <root>/plugins）。
 	PluginsDir string
+	// PluginDirs 是插件发现目录的搜索顺序（可写根优先、随包根回退）；非空时优先于
+	// PluginsDir。桌面端据此让用户安装的 agent/llm 插件也能被发现。
+	PluginDirs []string
 	// SingleTurn 为 true 时向 agent 注入 DSC_SINGLE_TURN=1（单轮不自动续行）。
 	SingleTurn bool
 }
@@ -79,6 +44,62 @@ func (o AssembleOptions) pluginsDir() string {
 		return "./plugins"
 	}
 	return o.PluginsDir
+}
+
+// pluginSearchDirs 返回插件发现目录（去空、去重）；未显式给出时退回 pluginsDir()。
+func (o AssembleOptions) pluginSearchDirs() []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, d := range o.PluginDirs {
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		dirs = append(dirs, d)
+	}
+	if len(dirs) == 0 {
+		return []string{o.pluginsDir()}
+	}
+	return dirs
+}
+
+// discoverFirstPluginIn 在多个插件目录中按目录名升序返回首个 <prefix>* 的名字
+// （去掉前缀）。同名目录以先出现的根为准（可写根优先）。
+func discoverFirstPluginIn(dirs []string, prefix string) string {
+	seen := map[string]bool{}
+	var names []string
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+				continue
+			}
+			name := strings.TrimPrefix(e.Name(), prefix)
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return names[0]
+}
+
+// DiscoverFirstLLMPluginIn 在多目录（可写根优先）中发现首个 llm-* provider 名。
+func DiscoverFirstLLMPluginIn(dirs []string) string {
+	return discoverFirstPluginIn(dirs, "llm-")
+}
+
+// DiscoverFirstAgentPluginIn 在多目录（可写根优先）中发现首个 agent-* 名。
+func DiscoverFirstAgentPluginIn(dirs []string) string {
+	return discoverFirstPluginIn(dirs, "agent-")
 }
 
 // AssembleMerged 把 config.yaml（llm/agent）+ preset（tool/policy/dsc）合并成
@@ -99,7 +120,7 @@ func AssembleMerged(llmEntries []core.PluginEntry, agentEntry *core.PluginEntry,
 		ext := ModelExt()
 		// 发现机制：扫描 plugins/ 目录取首个 agent-* 目录（按名升序），
 		// 不再硬编码具体的 agent 插件名（对齐 AGENTS.md §8）。
-		agentName := DiscoverFirstAgentPlugin(opts.pluginsDir())
+		agentName := DiscoverFirstAgentPluginIn(opts.pluginSearchDirs())
 		if agentName == "" {
 			return nil, fmt.Errorf("no agent plugin configured: declare an agent entry in config.yaml or install a plugin under plugins/agent-*/")
 		}
@@ -186,7 +207,7 @@ func AssemblePluginSet(mainCfg, presetCfg *core.Config, opts AssembleOptions) (*
 			// 目录（按名升序），与 setup.go discoverLLMProviders 一致——
 			// 发现机制而非硬编码 "openai"（对齐 AGENTS.md §8：宿主核心不得
 			// 硬编码插件名）。无任何 llm-* 目录时返回空，由下方错误拦截。
-			llmName = DiscoverFirstLLMPlugin(opts.pluginsDir())
+			llmName = DiscoverFirstLLMPluginIn(opts.pluginSearchDirs())
 		}
 		if llmName == "" {
 			return nil, fmt.Errorf("no LLM provider configured: set default_llm in config.yaml, LLM_PROVIDER env, or install a plugin under plugins/llm-*/")
@@ -239,7 +260,7 @@ func CollectEntries(mainCfg *core.Config, opts AssembleOptions) (llmEntries []co
 		if llmName == "" {
 			// 发现机制：扫描 plugins/llm-* 目录取首个（与 setup.go 一致），
 			// 不再硬编码 "openai"（对齐 AGENTS.md §8）。
-			llmName = DiscoverFirstLLMPlugin(opts.pluginsDir())
+			llmName = DiscoverFirstLLMPluginIn(opts.pluginSearchDirs())
 		}
 		if llmName == "" {
 			return nil, nil, "", fmt.Errorf("no LLM provider configured: set default_llm in config.yaml, LLM_PROVIDER env, or install a plugin under plugins/llm-*/")

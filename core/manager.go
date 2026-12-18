@@ -235,13 +235,16 @@ type Manager struct {
 }
 
 type ManagerConfig struct {
-	PluginDir    string
-	ExecDir      string // 可執行文件所在目錄，用作插件子進程的工作目錄
-	SessionID    string // 會話標識，用於 temp 目錄下的數據分離（如 browser-data/spill）
-	Handshake    plugin.HandshakeConfig
-	Logger       hclog.Logger
-	PluginLogger hclog.Logger // logger for go-core internal logs (e.g., core process exited)
-	// SessionDir / CronDir / PresetsDir / ExportDir 允许宿主把状态目录从 ExecDir
+	PluginDir string
+	// WritePluginDir 是用户安装/升级插件的可写根（桌面端指向 app data）。
+	// 为空时写根回退到 ExecDir/plugins（TUI 行为不变）。加载时按
+	// 「WritePluginDir 优先 → PluginDir 回退」解析相对 binary_path。
+	WritePluginDir string
+	ExecDir        string // 可執行文件所在目錄，用作插件子進程的工作目錄
+	SessionID      string // 會話標識，用於 temp 目錄下的數據分離（如 browser-data/spill）
+	Handshake      plugin.HandshakeConfig
+	Logger         hclog.Logger
+	PluginLogger   hclog.Logger // logger for go-core internal logs (e.g., core process exited)	// SessionDir / CronDir / PresetsDir / ExportDir 允许宿主把状态目录从 ExecDir
 	// 挪到别处（桌面端把用户数据放到 app data，bundle 只读）。为空时各自回退到
 	// ExecDir 下的原路径，TUI 行为不变。
 	SessionDir string
@@ -2903,7 +2906,57 @@ func mirrorLLMEnvToLegacyNames(env []string) []string {
 //	（实测症状：config.yaml 指向新 key，请求却带终端旧 key 收到 401）；
 //
 // ② 刚被滤除的凭据键又被原样带进子进程。
+// pluginSearchDirs 返回插件二进制/目录的搜索顺序：可写根（用户安装/升级）优先，
+// 随包根（PluginDir）回退。两者相同时去重，避免重复 stat。
+func (m *Manager) pluginSearchDirs() []string {
+	if m.config == nil {
+		return nil
+	}
+	var dirs []string
+	add := func(d string) {
+		if d == "" {
+			return
+		}
+		for _, exist := range dirs {
+			if exist == d {
+				return
+			}
+		}
+		dirs = append(dirs, d)
+	}
+	add(m.config.WritePluginDir)
+	add(m.config.PluginDir)
+	if len(dirs) == 0 && m.config.ExecDir != "" {
+		add(PJoin(m.config.ExecDir, "plugins"))
+	}
+	return dirs
+}
+
+// resolvePluginBinary 把相对 binary_path（形如 ./plugins/<dir>/<bin>）解析成绝对路径：
+// 先查可写根，再查随包根；都不存在时回退 ExecDir 下的原路径（让 exec 报原始错误）。
+// 绝对路径原样返回。这是插件拉起的唯一解析点（pluginCmd），8 个拉起点因此口径一致。
+func (m *Manager) resolvePluginBinary(binaryPath string) string {
+	p := NormalizeBinaryPath(binaryPath)
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	rel := strings.TrimPrefix(strings.TrimPrefix(p, "./"), "/")
+	rel = strings.TrimPrefix(rel, "plugins/")
+	for _, root := range m.pluginSearchDirs() {
+		cand := PJoin(root, rel)
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand
+		}
+	}
+	if m.config != nil && m.config.ExecDir != "" {
+		return PJoin(m.config.ExecDir, p)
+	}
+	return p
+}
+
+// pluginCmd 构造插件子进程命令。
 func (m *Manager) pluginCmd(entry PluginEntry, binaryPath, execDir string) *exec.Cmd {
+	binaryPath = m.resolvePluginBinary(binaryPath)
 	if execDir == "" {
 		execDir = m.config.ExecDir
 	}
