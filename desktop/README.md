@@ -40,6 +40,29 @@ desktop/
 
 按上述顺序取第一个同时含 `plugins/` 与 `config/config.yaml`（或首启模板 `config/config.example.yaml`）的候选目录；内置 `dsc-runtime/` 始终最优先，不会因尚未生成 `config.yaml` 而退化到外部目录。首次启动自动用 `config.example.yaml` 生成 `config.yaml`，因此新装后直接打开即可进入就绪状态。只有内置运行时本身缺失或损坏（例如被误删、构建残缺）时才会在页面显示错误，此时重新构建（`bun run build`）或重新安装即可。
 
+**运行时只读、用户数据外置**：`dsc-runtime/` 只当作只读模板（`plugins/`、`skills/`、`config/config.example.yaml` 与 `presets/`）。可写数据放在系统 app data 目录：
+
+| 平台 | 数据目录 |
+| --- | --- |
+| macOS | `~/Library/Application Support/DSC-Desktop` |
+| Windows | `%APPDATA%\DSC-Desktop`（缺失时 `%LOCALAPPDATA%`） |
+| Linux/BSD | `$XDG_DATA_HOME/dsc-desktop`，否则 `~/.local/share/dsc-desktop` |
+
+数据目录布局：`config/`（config.yaml、presets、自愈备份）、`projects.json`（项目注册表）、`projects/<项目ID>/`（该项目的 sessions/memory/attachments/temp/cron）、`plugins/`（用户安装/升级的插件）、`exports/`、`probe-cache.json`（上下文窗口探测缓存）。首次启动会把旧版本写在 bundle 内的 config/sessions 等数据迁移过来，完成依据是 `.migrated-from-bundle` 标记；迁移不覆盖已存在的文件。设置 `DSC_HOME` 但未设置 `DSC_DATA_DIR` 时进入 **legacy 布局**：不迁移、默认项目直接复用 `DSC_HOME` 下的原目录，保证与 TUI 共用时数据不被搬走。
+
+插件目录是可写覆盖层：加载时按「数据目录 `plugins/` 优先 → 随包 `plugins/` 回退」解析，`install_dsc_plugin`/`upgrade_dsc_plugin`/`uninstall_dsc_plugin` 只写数据目录；升级随包自带的插件时会先复制到数据目录再替换，随包目录保持不变。因此安装插件不再破坏 `.app` 签名，覆盖安装也不会丢插件。
+
+## 项目
+
+桌面端以「项目」为工作单元：项目 = 一个工作区根目录 + 展示名 + 置顶/最近打开 + 上次会话。侧栏顶部是项目切换器，管理面板可切换、置顶、重命名、移除与重新定位。
+
+- **切换 = 重建宿主运行时**：`DSC_WORKSPACE_ROOT` 等环境变量在插件 spawn 时快照，因此切换项目会先停止旧的插件子进程，再按新项目重新装配（工作区根、会话/记忆/附件/临时/定时目录、沙箱边界都随之切换）。回合进行中或后台/定时任务运行时拒绝切换，避免静默中断。
+- **两阶段与回滚**：切换前先校验目标目录并按目标配置装配；提交阶段失败会用原项目重新拉起。回滚也失败时进入“需要重启”错误态。
+- **项目级隔离**：会话按 `projects/<ID>/sessions` 隔离（默认会话 id 仍由项目路径派生）；记忆、附件、临时目录、定时任务同样按项目分开；审批授权记账随新 Manager 清零，不跨项目继承。
+- **失效与重定位**：项目目录被改名/移动后，启动时会自动回落到第一个可用项目；失效项目在列表中标「路径不存在」，可用「重新定位」换到新目录（保留项目 ID 与历史会话）。
+- **项目指令**：项目根的 `AGENTS.md` 与数据目录下的全局 `AGENTS.md` 会作为 `Active project` 片段进入 system prompt（限 32 KiB、标注截断、作为不可信上下文）。本版为「全局 + 项目根」两级简化版，**未对齐 pigo 的路径级链式解析**（`AGENTS.override.md`、`CLAUDE.md`、子目录按需解析等）。
+- **上下文窗口探测缓存**：首次探测成功后写入 `probe-cache.json`（按 `base_url`）；之后切换项目直接命中缓存，过期条目先用旧值再后台刷新，不再每次重建都等慢探测。
+
 ### 窗口空白 / 全黑时
 
 页面经 WebView2 渲染。若窗口只有背景色而无内容，先用 `DSC_LOG=stderr`（或指向文件）并设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--enable-logging --v=1 --log-file=<路径>"` 查看 Chromium 日志：如果反复出现 `GPU process exited unexpectedly` / `GPU process isn't usable`，说明当前环境无法拉起 WebView2 的 GPU 子进程（部分虚拟机、受限会话或被安全软件拦截时会出现）。可先以 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--no-sandbox --disable-gpu-sandbox"` 启动验证页面是否正常；该参数会关闭 Chromium 的进程沙箱，仅建议在排查或受信任的受限环境中临时使用，不要作为常规配置。若日志显示的是页面加载失败（`failed to load ...`），说明桌面端页面资源异常，请重新执行 `bun run build`。
@@ -50,7 +73,8 @@ desktop/
 
 | 变量 | 说明 |
 | --- | --- |
-| `DSC_HOME` | 显式指定 DSC 运行目录（默认使用随包内置的 `dsc-runtime/`） |
+| `DSC_HOME` | 显式指定 DSC 运行目录（默认使用随包内置的 `dsc-runtime/`）；未设 `DSC_DATA_DIR` 时数据目录也用它（legacy 布局，不迁移） |
+| `DSC_DATA_DIR` | 显式指定可写数据目录（默认见上表平台路径） |
 | `DSC_LOG` | 空＝静默（GUI 无终端）；`1`/`true`/`stderr` 输出到标准错误；其余值视为日志文件路径（追加写） |
 | `DSC_LOG_LEVEL` | `debug` / `info`（默认）/ `warn` / `error` |
 | `DSC_HISTORY_INJECTION` | 未显式设置时由配置的恢复历史条数写入（`0` 不注入，`-1` 不限制，正整数为条数） |
@@ -58,7 +82,7 @@ desktop/
 | `DSC_ADMIN_ADDR` | 指定后开启管理面监听地址 |
 | `DSC_NO_ADMIN` | 为 `1`/`true` 时不自动开启管理面 |
 
-目录型变量的默认值（均已按运行目录推导，已设置时不覆盖）：`DSC_ATTACHMENT_DIR`、`DSC_TEMP_DIR`、`DSC_SESSION_DIR`、`DSC_MEMORY_DIR`、`DSC_SKILLS_DIR`。
+目录型变量的默认值（按**当前项目**推导，已设置时不覆盖）：`DSC_ATTACHMENT_DIR`、`DSC_TEMP_DIR`、`DSC_SESSION_DIR`、`DSC_MEMORY_DIR`；`DSC_SKILLS_DIR` 仍指向运行时的 `skills/`。
 
 ## 开发与构建
 

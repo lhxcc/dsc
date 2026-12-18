@@ -310,7 +310,7 @@ TUI 輸入框按 `@` 會彈出當前工作區的文件候選篩選列表（對�
 - `session/` — 事件溯源會話（按項目路徑命名存儲，跨項目隔離）
 - `proto/` — gRPC 定義與生成代碼
 - `tui/` — 終端界面（Bubble Tea）
-- `desktop/` — 基於 mygo 的桌面版宿主（獨立 module：流式輸出、Markdown/KaTeX 渲染、插件管理面板，啟動裝配複用 `boot/`）
+- `desktop/` — 基於 mygo 的桌面版宿主（獨立 module：流式輸出、Markdown/KaTeX 渲染、插件管理面板；以「項目」為工作單元，運行時只讀、用戶數據與插件寫入系統 app data，切換項目重建宿主運行時）
 - `libs/` — vendored 本地依賴 fork（`go-lua`、`jig-lisp` 精確有理數解釋器、`sh`（mvdan.cc/sh/v3 shell 解釋器）、`robotgo` / `screenshot`（僅為 macOS 15 SDK 截圖 API 移除打最小補丁，改用 ScreenCaptureKit）等），經各插件 `go.mod` 的 `replace` 指入
 
 ## TUI 斜杆命令
