@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,6 +114,12 @@ type Manager struct {
 
 	// cronScheduler cron 定时任务调度器（StartCron 启动，Shutdown 停止）。
 	cronScheduler *cron.Scheduler
+
+	// adminSrv/adminLn 管理 API 的 server 与监听器：StartAdmin 后保存，
+	// Shutdown 与重复 StartAdmin 都必须关闭它们——否则每次重建宿主都会泄漏
+	// 一个监听端口，且旧 server 的路由闭包仍抓着已 shutdown 的 Manager。
+	adminSrv *http.Server
+	adminLn  net.Listener
 	// 用户评审通道：userQuestionProvider 为 UI provider（TUI 注册）；
 	// userQuestionsServiceID 为挂载在 broker 上的 UserQuestionsService ID（注入 agent）。
 	userQuestionProvider   UserQuestionProvider
@@ -1305,6 +1313,9 @@ func (m *Manager) hotReloadPolicy(name, newBinaryPath string, execDir string, ha
 // 在逐个 Kill 插件子进程后，额外等待所有进程确实退出（最多 10 秒超时），
 // 避免主进程过早退出导致孤儿插件进程残留。
 func (m *Manager) Shutdown() {
+	// 管理 API 也归 Manager 生命周期：不关会泄漏监听端口，且旧 server 的路由
+	// 闭包仍抓着本实例（重建宿主后仍能读到已 shutdown 的 Manager）。
+	m.stopAdmin()
 	// 先停版本化二进制热重载 watch：它持有 m.mu（读锁扫描 / HotReload 写锁）。
 	// 若先加了下面的写锁再等 watcher 退出，会因 watcher 阻塞在读锁而互等死锁。
 	m.StopHotReloadWatcher()

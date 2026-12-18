@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -36,20 +38,51 @@ func adminAuth(c *vodka.Context) error {
 // StartAdmin 啟動管理 API HTTP 服務（基於 Vodka 框架）。
 // 端口冲突时自动自增重试（如 9999 被占用则尝试 10000、10001…，最多重试 100 次），
 // 并在每次重试时记 warn 日志。最终监听地址经返回值传回调用方。
+//
+// 服务对象与监听器保存在 Manager 上：Shutdown 与重复 StartAdmin 都会先停旧实例，
+// 避免重建宿主（切换配置/项目）时泄漏 server 与端口。addr 可用 ":0" 交给系统分配，
+// 返回值即实际监听地址。
 func (m *Manager) StartAdmin(addr string) string {
-	e := m.adminEngine()
+	m.stopAdmin() // 幂等：重复启动先停旧实例，避免端口与路由闭包堆积
 
-	// 端口冲突自动自增重试：若指定端口已被占用，逐次自增端口重试，
-	// 最多 100 次。每次冲突记 warn 日志（仅在 -log 开启时输出到日志文件/SSE）。
-	// 多实例同时启动 DSC 时不再因 9999 端口冲突而启动失败。
-	finalAddr := m.listenAdminWithRetry(e, addr)
+	e := m.adminEngine()
+	ln, finalAddr, err := m.listenAdminWithRetry(addr)
+	if err != nil {
+		m.logger.Error("admin api listen failed", "addr", addr, "error", err)
+		return addr
+	}
+	e.Server.Addr = finalAddr
+	m.mu.Lock()
+	m.adminSrv = e.Server
+	m.adminLn = ln
+	m.mu.Unlock()
+
+	m.logger.Info("admin api listening", "addr", finalAddr)
 	go func() {
-		e.Server.Addr = finalAddr
-		if err := e.Server.ListenAndServe(); err != nil {
+		if err := e.Server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			m.logger.Error("admin api error", "error", err)
 		}
 	}()
 	return finalAddr
+}
+
+// stopAdmin 关闭管理 API 的 server 与监听器（幂等）。
+// 先把字段摘空再关闭：关闭期间若有并发 StartAdmin，不会拿到即将失效的实例。
+func (m *Manager) stopAdmin() {
+	m.mu.Lock()
+	srv, ln := m.adminSrv, m.adminLn
+	m.adminSrv, m.adminLn = nil, nil
+	m.mu.Unlock()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := srv.Shutdown(ctx); err != nil {
+			m.logger.Warn("admin api shutdown", "error", err)
+		}
+		cancel()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
 }
 
 // adminEngine 构建管理 API 引擎（超时、认证中间件与全部路由）。
@@ -125,36 +158,36 @@ func (m *Manager) adminEngine() *vodka.Vodka {
 
 // listenAdminWithRetry 尝试在指定地址监听，端口被占用时自增端口号重试。
 // 返回最终成功绑定的地址。host 保持不变，仅端口号递增。
-func (m *Manager) listenAdminWithRetry(e *vodka.Vodka, addr string) string {
+// listenAdminWithRetry 绑定管理 API 端口，端口冲突时逐次自增重试（最多 100 次），
+// 返回已绑定的 listener 与最终地址。调用方直接 Serve(listener)——不再「先绑定探测、
+// close、再让 ListenAndServe 重新绑定」，消除两次 bind 之间的竞态窗口。
+func (m *Manager) listenAdminWithRetry(addr string) (net.Listener, string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		// 无法解析地址，原样返回（让 ListenAndServe 报错）
-		m.logger.Info("admin api listening", "addr", addr)
-		return addr
+		return nil, addr, fmt.Errorf("invalid admin addr %q: %w", addr, err)
 	}
 	portNum, err := strconv.Atoi(port)
 	if err != nil {
-		m.logger.Info("admin api listening", "addr", addr)
-		return addr
+		return nil, addr, fmt.Errorf("invalid admin port %q: %w", port, err)
 	}
+	var lastErr error
 	for attempt := 0; attempt < 100; attempt++ {
 		tryAddr := net.JoinHostPort(host, strconv.Itoa(portNum+attempt))
-		listener, err := net.Listen("tcp", tryAddr)
-		if err != nil {
+		ln, lerr := net.Listen("tcp", tryAddr)
+		if lerr != nil {
+			lastErr = lerr
 			m.logger.Warn("admin api port in use, trying next",
-				"requested", net.JoinHostPort(host, strconv.Itoa(portNum+attempt)),
-				"error", err.Error())
+				"requested", tryAddr, "error", lerr.Error())
 			continue
 		}
-		// 成功绑定：用 listener 让 HTTP server 直接复用
-		listener.Close() // 先关闭，让 ListenAndServe 重新绑定（竞态窗口极小）
-		m.logger.Info("admin api listening", "addr", tryAddr)
-		e.Server.Addr = tryAddr
-		return tryAddr
+		finalAddr := tryAddr
+		if portNum == 0 {
+			// ":0" 交给系统分配：返回值必须是实际端口，否则调用方拿不到可访问地址。
+			finalAddr = ln.Addr().String()
+		}
+		return ln, finalAddr, nil
 	}
-	// 100 次都失败：用原始地址让 ListenAndServe 报错
-	m.logger.Warn("admin api: failed to find available port after 100 attempts, using original", "addr", addr)
-	return addr
+	return nil, addr, fmt.Errorf("admin api: no available port after 100 attempts: %w", lastErr)
 }
 
 // handleLoad 處理加載插件請求
