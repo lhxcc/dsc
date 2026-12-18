@@ -6,7 +6,7 @@ export default defineConfig({
   name: "DSC-Desktop",
   slug: "dsc-desktop",
   identifier: "com.dsc.desktop",
-  version: "3.0.0",
+  version: "3.1.0",
   main: ".",
   devUrl: "http://localhost:5173",
   devCommand: "bun run dev:web",
