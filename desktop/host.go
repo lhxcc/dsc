@@ -525,6 +525,9 @@ func (h *Host) SwitchSession(id string) error {
 	if id == "" {
 		return errors.New("会话 id 不能为空")
 	}
+	if !session.ValidID(id) {
+		return errors.New("会话 id 非法")
+	}
 	if err := agent.SwitchSession(root, id); err != nil {
 		return fmt.Errorf("切换会话失败: %w", err)
 	}
@@ -554,6 +557,9 @@ func (h *Host) DeleteSession(id string) error {
 	}
 	if id == "" {
 		return errors.New("会话 id 不能为空")
+	}
+	if !session.ValidID(id) {
+		return errors.New("会话 id 非法")
 	}
 	if id == sid {
 		return errors.New("不能删除当前会话，请先切换到其它会话")

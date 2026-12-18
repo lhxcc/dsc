@@ -187,7 +187,17 @@ const (
 	DirName = "sessions"
 	// FileSuffix 是会话事件日志后缀：<id>.jsonl。
 	FileSuffix = ".jsonl"
+	// UsageSuffix 是 Token 用量账本的 id 后缀：<id>.usage.jsonl。
+	//
+	// 账本与会话日志同目录、同基名，但它**不是会话**：一行是一帧已结算请求的
+	// 用量样本。早先 List 只按 .jsonl 后缀过滤，账本因此被列成名为 "<id>.usage"
+	// 的会话——点进去还会被 Ensure 建成空会话、把会话事件写进账本。
+	// 凡以本后缀结尾的 id 一律视为保留名，不得作为会话 id。
+	UsageSuffix = ".usage"
 )
+
+// UsageLedgerSuffix 是账本文件的完整后缀（<id>.usage.jsonl）。
+const UsageLedgerSuffix = UsageSuffix + FileSuffix
 
 // Dir 返回会话数据目录（ExecDir 由宿主经 DSC 环境注入，各进程一致）。
 func Dir(execDir string) string {
@@ -196,11 +206,15 @@ func Dir(execDir string) string {
 
 // ValidID 校验会话 id 是否为安全的单组件文件名：非空、不含路径分隔符、
 // 不含路径穿越段（..）或绝对路径特征，避免 <id>.<suffix> 逃逸会话目录。
+// 以 UsageSuffix 结尾的 id 是账本等旁挂文件的保留名，同样拒绝。
 func ValidID(id string) bool {
 	if id == "" || id == "." || id == ".." {
 		return false
 	}
 	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return false
+	}
+	if strings.HasSuffix(id, UsageSuffix) {
 		return false
 	}
 	return true
@@ -339,6 +353,10 @@ func (s *Store) List() ([]SessionInfo, error) {
 	var infos []SessionInfo
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), FileSuffix) {
+			continue
+		}
+		// 账本等旁挂文件与会话同后缀，必须在列表里剔除，否则会被当成一个会话。
+		if strings.HasSuffix(e.Name(), UsageLedgerSuffix) {
 			continue
 		}
 		info, err := scanInfo(posixJoin(s.dir, e.Name()))

@@ -180,3 +180,28 @@ func TestProjectDirs(t *testing.T) {
 		t.Fatalf("目录布局错误: %+v", a)
 	}
 }
+
+// TestSanitizeProjectSessions 注册表里以 ".usage" 结尾的 lastSessionId 是历史版本
+// 误把用量账本当会话记下的，读到即清理；合法 id 原样保留。
+func TestSanitizeProjectSessions(t *testing.T) {
+	reg := &projectRegistry{
+		ActiveID: "id-a",
+		Projects: []projectRecord{
+			{ID: "id-a", LastSession: "Users--apple--workspace--golang--dsc-E33D238F.usage"},
+			{ID: "id-b", LastSession: "Users--apple--workspace--golang--dsc-E33D238F"},
+			{ID: "id-c"},
+		},
+	}
+	if !sanitizeProjectSessions(reg) {
+		t.Fatal("应报告发生了清理")
+	}
+	if reg.Projects[0].LastSession != "" {
+		t.Fatalf("账本 id 应被清理, got %q", reg.Projects[0].LastSession)
+	}
+	if reg.Projects[1].LastSession != "Users--apple--workspace--golang--dsc-E33D238F" {
+		t.Fatalf("合法 id 不应改动, got %q", reg.Projects[1].LastSession)
+	}
+	if sanitizeProjectSessions(reg) {
+		t.Fatal("已清理过时不应再报告改动")
+	}
+}

@@ -71,9 +71,11 @@ type calibrationFile struct {
 }
 
 const (
-	calibrationSchema     = 1
-	calibrationFileName   = "token-calibration.json"
-	usageLedgerSuffix     = ".usage.jsonl"
+	calibrationSchema   = 1
+	calibrationFileName = "token-calibration.json"
+	// 账本后缀唯一定义在 session 包：session.Store 靠它把账本从会话列表中剔除，
+	// 两处各写一份字符串迟早会分叉。
+	usageLedgerSuffix     = session.UsageLedgerSuffix
 	calibrationWindow     = 32   // 计算离散度的滑动窗口
 	calibrationMinSamples = 3    // 少于此数不用该模型的比值
 	calibrationAlpha      = 0.20 // EWMA 权重（新样本）

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"dsc/core"
+	"dsc/session"
 )
 
 // 项目注册表文件（<dataDir>/projects.json）。ID 是 canonical path 派生的不透明主键：
@@ -21,6 +22,26 @@ const (
 	projectsBackup   = "projects.json.bak"
 	projectsVersion  = 1
 )
+
+// sanitizeProjectSessions 清理注册表里非法的 LastSession（如历史版本把用量账本
+// "<id>.usage" 记成了会话）。返回是否发生了改动，调用方据此决定是否落盘。
+func sanitizeProjectSessions(reg *projectRegistry) bool {
+	if reg == nil {
+		return false
+	}
+	changed := false
+	for i := range reg.Projects {
+		last := strings.TrimSpace(reg.Projects[i].LastSession)
+		if last == "" {
+			continue
+		}
+		if !session.ValidID(last) {
+			reg.Projects[i].LastSession = ""
+			changed = true
+		}
+	}
+	return changed
+}
 
 // projectRecord 是一个项目的持久化记录。
 type projectRecord struct {

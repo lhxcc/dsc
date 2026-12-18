@@ -9,6 +9,7 @@ import (
 
 	"dsc/core"
 	"dsc/jobs"
+	"dsc/session"
 
 	"github.com/egoist/mygo"
 )
@@ -216,6 +217,9 @@ func (h *Host) registryState() (*projectRegistry, string) {
 
 // rememberSession 把当前会话写回项目记录（失败不影响会话切换本身）。
 func (h *Host) rememberSession(sid string) {
+	if sid == "" || !session.ValidID(sid) {
+		return
+	}
 	h.mu.Lock()
 	pid := h.projectID
 	h.mu.Unlock()

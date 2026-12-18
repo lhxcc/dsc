@@ -243,6 +243,10 @@ func (h *Host) boot() error {
 		// 注册表与备份都不可用：按空注册表继续，下面会用默认项目重建。
 		reg = newProjectRegistry()
 	}
+	if sanitizeProjectSessions(reg) {
+		// 旧版本曾把 "<id>.usage"（用量账本）当成会话记进注册表，读到即清理。
+		_ = saveRegistry(dataDir, reg)
+	}
 	legacyDefaultID := ""
 	if len(reg.Projects) == 0 {
 		// 兼容旧配置：优先沿用用户在旧 config.yaml 里显式设置的 workspace_root。
@@ -603,7 +607,10 @@ func (h *Host) launch(lc launchConfig) error {
 	// 恢复该项目上次会话；失效则回落到项目默认会话。
 	sid := mgr.DefaultSessionID()
 	if last := strings.TrimSpace(lc.project.LastSession); last != "" && last != sid {
-		if _, serr := os.Stat(core.PJoin(dirs.Sessions, last+".jsonl")); serr == nil {
+		if !session.ValidID(last) {
+			// 历史版本曾把用量账本 "<id>.usage" 当成会话记进注册表，这里直接忽略。
+			logger.Warn("上次会话 id 非法（旁挂文件/保留名），回落到默认会话", "session", last)
+		} else if _, serr := os.Stat(core.PJoin(dirs.Sessions, last+session.FileSuffix)); serr == nil {
 			if serr := agent.SwitchSession(h.ctx, last); serr != nil {
 				logger.Warn("恢复上次会话失败，回落到默认会话", "session", last, "error", serr)
 			} else {

@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -242,5 +244,46 @@ func TestStoreListCountsTurnsAndLatestPreview(t *testing.T) {
 	}
 	if infos[0].Preview != "latest real question" {
 		t.Fatalf("preview = %q, want latest real user message", infos[0].Preview)
+	}
+}
+
+// TestStoreListSkipsUsageLedger 校验用量账本不会被当成会话：
+// 账本与会话同目录同后缀（<id>.usage.jsonl），列表必须剔除，且该 id 不得再被
+// 加载/保存——否则会把会话事件写进账本、把账本显示成一个空会话。
+func TestStoreListSkipsUsageLedger(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+	sess, _ := st.Create()
+	appendSurface(t, sess, UserMessage, &UserMessageData{Content: "real", Source: "user"})
+	if err := st.Save(sess); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// 造一份账本（内容与真实账本同形：一行一帧用量样本）。
+	ledger := filepath.Join(dir, sess.id+UsageLedgerSuffix)
+	if err := os.WriteFile(ledger, []byte(`{"ts":1,"sent":10,"actual":9}`+"\n"), 0644); err != nil {
+		t.Fatalf("write ledger: %v", err)
+	}
+
+	infos, err := st.List()
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(infos) != 1 || infos[0].ID != sess.id {
+		t.Fatalf("账本不应出现在会话列表: %+v", infos)
+	}
+
+	badID := sess.id + UsageSuffix
+	if ValidID(badID) {
+		t.Fatalf("账本 id %q 不应通过 ValidID", badID)
+	}
+	if _, err := st.Load(badID); err == nil {
+		t.Fatal("账本 id 不应能被加载为会话")
+	}
+	if _, err := st.path(badID); err == nil {
+		t.Fatal("账本 id 不应能解析出会话路径")
 	}
 }
