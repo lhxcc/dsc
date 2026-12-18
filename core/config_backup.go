@@ -13,9 +13,13 @@ import (
 
 // 配置自愈：config.yaml 与 preset <mode>.yaml 都是会被改写的配置文件。
 // 每次成功启动后，把已生效的 config.yaml 与当前 mode 的 preset 各自独立备份到
-// config-backups/（旋转保留最近 N 份，互为独立、互不串扰）。当某份文件损坏、
-// 丢失或因坏插件导致启动失败时，宿主「分别还原」该文件自己的最近正常备份，
-// 再继续启动——不做跨文件合并式恢复，避免 A 坏了却用 B 的备份去套。
+// config-backups/（旋转保留最近 N 份，互为独立、互不串扰）。当某份文件「无法解析」
+// （坏 YAML 等配置损坏）时，宿主「分别还原」该文件自己的最近正常备份再继续启动——
+// 不做跨文件合并式恢复，避免 A 坏了却用 B 的备份去套。
+//
+// 注意边界：插件启动失败（二进制缺失、插件自身 panic 等）不属于配置损坏。
+// 配置能解析就说明用户写的是有效配置，绝不能因此把整份配置替换成旧备份——
+// 那会静默丢掉用户最近的修改（桌面端切换项目时尤其明显）。
 
 // backupKeep 旋转保留的最近正常配置份数。
 const backupKeep = 10
@@ -125,4 +129,28 @@ func RestoreGoodFile(file, backup string, logger hclog.Logger) error {
 		logger.Info("restored file from good backup", "file", file, "backup", backup)
 	}
 	return nil
+}
+
+// HealConfigFile 在配置文件「无法解析」时做一次自愈：先把当前坏版留档，再还原
+// 最近正常备份，返回还原所用的备份路径（没有可用备份时返回空串）。
+//
+// 只在配置解析失败时调用。插件启动失败不是配置损坏，不能走这里——那会把用户
+// 最近改好的有效配置替换成旧备份，静默丢掉修改（桌面端在项目切换时触发过一次）。
+func HealConfigFile(file string, logger hclog.Logger) (string, error) {
+	latest, err := LatestGoodBackup(file)
+	if err != nil {
+		return "", err
+	}
+	if latest == "" {
+		return "", nil
+	}
+	if bad, berr := BackupGoodFile(file, logger); berr == nil {
+		if logger != nil {
+			logger.Warn("config file is unparsable, bad copy kept before restore", "bad", bad)
+		}
+	}
+	if err := RestoreGoodFile(file, latest, logger); err != nil {
+		return "", err
+	}
+	return latest, nil
 }

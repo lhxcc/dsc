@@ -289,6 +289,15 @@ func (h *Host) openProject(id string, force bool) (ProjectDto, error) {
 		return ProjectDto{}, fmt.Errorf("有 %d 个后台任务/定时任务正在运行，请先处理后再切换项目", n)
 	}
 
+	// 切换前把当前会话记到旧项目上，切回来时能直接回到它（默认会话也记，避免
+	// 「没手动切过会话」就丢掉上次位置）。
+	h.mu.Lock()
+	currentSession := h.sessionID
+	h.mu.Unlock()
+	if currentSession != "" {
+		h.rememberSession(currentSession)
+	}
+
 	h.mu.Lock()
 	h.switching = true
 	h.ready = false
@@ -347,6 +356,8 @@ func (h *Host) relaunch(prev *projectRecord, next projectRecord, runtimeDir, dat
 		project:         next,
 		legacy:          legacy,
 		legacyDefaultID: legacyDefaultID,
+		// 切换是运行期动作：失败原样回滚，绝不动用户配置（healConfig=false）。
+		healConfig: false,
 	})
 	if err == nil {
 		return nil
@@ -364,6 +375,7 @@ func (h *Host) relaunch(prev *projectRecord, next projectRecord, runtimeDir, dat
 		project:         *prev,
 		legacy:          legacy,
 		legacyDefaultID: legacyDefaultID,
+		healConfig:      false,
 	}); rerr != nil {
 		return fmt.Errorf("切换失败（%v），回滚原项目也失败（%v），请重启应用", err, rerr)
 	}

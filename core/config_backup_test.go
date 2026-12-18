@@ -89,3 +89,70 @@ func TestBackupConfigMethod(t *testing.T) {
 		t.Fatalf("BackupGoodFile: %v", err)
 	}
 }
+
+// TestHealConfigFileRestoresLatestBackup 校验自愈只做两件事：把无法解析的坏版留档，
+// 再还原最近正常备份；同时坏版必须仍能从备份目录找回。
+func TestHealConfigFileRestoresLatestBackup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfg, []byte("default_llm: llm-openai\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BackupGoodFile(cfg, nil); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	bad := "default_llm: [llm-openai\n"
+	if err := os.WriteFile(cfg, []byte(bad), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := HealConfigFile(cfg, nil)
+	if err != nil {
+		t.Fatalf("HealConfigFile: %v", err)
+	}
+	if recovered == "" {
+		t.Fatal("应返回还原所用的备份路径")
+	}
+	got, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "default_llm: llm-openai\n" {
+		t.Fatalf("配置应还原为最近正常版本, got %q", got)
+	}
+
+	// 坏版留档：还原后新出现的那份备份内容应等于坏版。
+	entries, err := os.ReadDir(filepath.Join(dir, backupConfigDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		data, rerr := os.ReadFile(filepath.Join(dir, backupConfigDir, e.Name()))
+		if rerr == nil && string(data) == bad {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("坏版配置应被留档，便于用户找回")
+	}
+}
+
+// TestHealConfigFileWithoutBackup 无备份时不应改动配置，只返回空路径。
+func TestHealConfigFileWithoutBackup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.yaml")
+	content := "default_llm: [broken\n"
+	if err := os.WriteFile(cfg, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := HealConfigFile(cfg, nil)
+	if err != nil || recovered != "" {
+		t.Fatalf("无备份时应返回空且无错误, got %q %v", recovered, err)
+	}
+	got, _ := os.ReadFile(cfg)
+	if string(got) != content {
+		t.Fatalf("无备份时不应改动配置, got %q", got)
+	}
+}

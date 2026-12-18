@@ -303,6 +303,7 @@ func (h *Host) boot() error {
 		project:         *rec,
 		legacy:          legacy,
 		legacyDefaultID: legacyDefaultID,
+		healConfig:      true,
 	})
 }
 
@@ -313,6 +314,9 @@ type launchConfig struct {
 	project         projectRecord
 	legacy          bool
 	legacyDefaultID string
+	// healConfig 允许在 config.yaml 无法解析时用最近正常备份自愈。只在冷启动
+	// 置真：项目切换是运行期动作，失败应原样回滚，绝不能改写用户的配置。
+	healConfig bool
 }
 
 // launch 按给定项目装配宿主：全部插件按项目根与项目目录重新拉起。
@@ -357,6 +361,15 @@ func (h *Host) launch(lc launchConfig) error {
 
 	mainConfigPath := core.PJoin(dataDir, "config", "config.yaml")
 	mainCfg, cfgErr := boot.LoadConfig(mainConfigPath)
+	if (cfgErr != nil || mainCfg == nil) && lc.healConfig {
+		// 仅「配置无法解析」才自愈：把坏版留档后还原最近正常备份，再重读一次。
+		if recovered, herr := core.HealConfigFile(mainConfigPath, logger); herr != nil {
+			logger.Warn("配置自愈失败", "error", herr)
+		} else if recovered != "" {
+			logger.Warn("config.yaml 无法解析，已还原最近正常备份", "recovered", recovered)
+			mainCfg, cfgErr = boot.LoadConfig(mainConfigPath)
+		}
+	}
 	if cfgErr != nil || mainCfg == nil {
 		return fmt.Errorf("数据目录 %s 不可用：无法读取 config/config.yaml（%v）。请检查 %s 是否可写，或设置 DSC_DATA_DIR", dataDir, cfgErr, dataDir)
 	}
@@ -492,52 +505,10 @@ func (h *Host) launch(lc launchConfig) error {
 		}
 	}
 	if loadErr != nil {
-		// 配置自愈：备份坏版、还原最近正常备份、重建插件集重试一次。
-		latestCfg, _ := core.LatestGoodBackup(mainConfigPath)
-		latestPreset, _ := core.LatestGoodBackup(presetPath)
-		badCfg, _ := core.BackupGoodFile(mainConfigPath, logger)
-		badPreset, _ := core.BackupGoodFile(presetPath, logger)
-		recovered := ""
-		if latestCfg != "" {
-			if rerr := core.RestoreGoodFile(mainConfigPath, latestCfg, logger); rerr == nil {
-				recovered = latestCfg
-			}
-		}
-		if latestPreset != "" {
-			if rerr := core.RestoreGoodFile(presetPath, latestPreset, logger); rerr == nil && recovered == "" {
-				recovered = latestPreset
-			}
-		}
-		if recovered != "" {
-			newMain, _ := boot.LoadConfig(mainConfigPath)
-			if newMain != nil {
-				newPreset := presetCfg
-				if p, _ := boot.LoadConfig(presetPath); p != nil {
-					newPreset = p
-				}
-				merged, err = boot.AssemblePluginSet(newMain, newPreset, opts)
-				if err != nil {
-					return fail(fmt.Errorf("配置自愈后重建插件集失败: %w", err))
-				}
-				injectProjectEnv(merged, lc.project, dataDir)
-				if rerr := core.RestorePluginsDir(pluginsSnap, writePluginsDir, logger); rerr != nil {
-					logger.Warn("plugins dir restore skipped (no snapshot?)", "err", rerr)
-				}
-				core.ReportOrphanPlugins(writePluginsDir, core.RequiredPluginDirBases(merged), logger)
-				boot.InjectRuntimeEnv(merged, mode, core.WorkspaceRoot, boot.SandboxPolicyEnv())
-				boot.InjectContextWindow(merged, contextWindow)
-				boot.InjectModelName(merged, llmModelName)
-				logger.Warn("启动加载失败，已还原最近正常配置并重试（降级模式）",
-					"cause", loadErr, "recovered", recovered, "badConfig", badCfg, "badPreset", badPreset)
-				if lerr := mgr.LoadFromConfig(merged); lerr != nil {
-					return fail(fmt.Errorf("插件加载失败（配置自愈后仍失败）: %w", lerr))
-				}
-				loadErr = nil
-			}
-		}
-		if loadErr != nil {
-			return fail(fmt.Errorf("插件加载失败: %w", loadErr))
-		}
+		// 插件起不来（二进制缺失、插件自身 panic 等）不是配置损坏：配置能解析就
+		// 原样保留，否则会把用户最近改好的配置替换成旧备份、静默丢修改。这里只
+		// fail loud，把具体插件与原因交给页面显示，由用户修复后重启。
+		return fail(fmt.Errorf("插件加载失败: %w", loadErr))
 	}
 
 	if problem := mgr.CompactionRoleProblem(); problem != "" {
@@ -610,6 +581,16 @@ func (h *Host) launch(lc launchConfig) error {
 	h.agent = agent
 	h.sessionID = sid
 	h.usedTokens = mgr.ContextTokens(sid)
+	// 换了一套运行时，旧运行时的回合进度与 plan 状态不再属于当前会话：
+	// 不复位会让页面上残留「运行中 / 第 N 轮第 M 步」这类旧值。
+	h.turnGen++
+	h.busy = false
+	h.streaming = false
+	h.turn = 0
+	h.step = 0
+	h.turnCancel = nil
+	h.plan = false
+	h.todoArgs = ""
 	h.mu.Unlock()
 	return nil
 }
