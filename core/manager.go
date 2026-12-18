@@ -2934,10 +2934,19 @@ func (m *Manager) pluginSearchDirs() []string {
 
 // resolvePluginBinary 把相对 binary_path（形如 ./plugins/<dir>/<bin>）解析成绝对路径：
 // 先查可写根，再查随包根；都不存在时回退 ExecDir 下的原路径（让 exec 报原始错误）。
-// 绝对路径原样返回。这是插件拉起的唯一解析点（pluginCmd），8 个拉起点因此口径一致。
+// 绝对路径原样返回——热重载/升级给出的已是解析后的真实文件，不能按平台改扩展名。
+// 这是插件拉起的唯一解析点（pluginCmd），8 个拉起点因此口径一致。
 func (m *Manager) resolvePluginBinary(binaryPath string) string {
-	p := NormalizeBinaryPath(binaryPath)
-	if p == "" || filepath.IsAbs(p) {
+	if binaryPath == "" {
+		return ""
+	}
+	slash := strings.ReplaceAll(binaryPath, `\\`, "/")
+	slash = strings.ReplaceAll(slash, "\\", "/")
+	if filepath.IsAbs(slash) {
+		return slash
+	}
+	p := NormalizeBinaryPath(slash)
+	if p == "" {
 		return p
 	}
 	rel := strings.TrimPrefix(strings.TrimPrefix(p, "./"), "/")
